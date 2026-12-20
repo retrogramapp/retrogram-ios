@@ -1,0 +1,45 @@
+name: Build Retrogram IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the app
+        run: |
+          set -euo pipefail
+          APP="build/Payload/Retrogram.app"
+          mkdir -p "$APP"
+
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          echo "Building with: $(xcrun swiftc --version | head -1)"
+          xcrun --sdk iphoneos swiftc \
+            -parse-as-library -O \
+            -target arm64-apple-ios16.0 \
+            -sdk "$SDK" \
+            ios/App.swift \
+            -o "$APP/Retrogram"
+
+          cp ios/Info.plist "$APP/Info.plist"
+          plutil -lint "$APP/Info.plist"
+          cp ios/icons/*.png "$APP/"
+          cp -R web "$APP/web"
+          printf 'APPL????' > "$APP/PkgInfo"
+
+          cd build
+          zip -qry ../Retrogram.ipa Payload
+          cd ..
+          ls -lh Retrogram.ipa
+
+      - name: Save Retrogram.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Retrogram-ipa
+          path: Retrogram.ipa
+          retention-days: 30
