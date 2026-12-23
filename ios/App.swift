@@ -1,10 +1,11 @@
-// Retrogram for iPhone (v2): native Swift shell loading https://retrogramapp.github.io/
-// Adds native iPhone features that Safari PWAs can't provide:
+// Retrogram for iPhone (v2.1): native Swift shell loading https://retrogramapp.github.io/
+// Native iPhone 18 Pro enhancements:
 //  - Zero status-bar blur (native UIViewController status bar + full-bleed WKWebView)
-//  - Clean iMessage-style keyboard (removes Safari's "< > Done" web accessory bar)
+//  - Dynamic Light/Dark launch backing matching Retrogram's cream linen / charcoal surfaces
+//  - Clean iMessage-style keyboard (removes Safari's "< > Done" web toolbar on every focus)
 //  - Real haptic feedback (UIImpactFeedbackGenerator / UINotificationFeedbackGenerator)
 //  - Native iOS Share Sheet (UIActivityViewController)
-//  - Native offline fallback screen with Retry
+//  - Native status-bar tap scroll-to-top + offline fallback screen with Retry
 //  - Auto-updates automatically whenever retrogramapp.github.io is updated
 
 import UIKit
@@ -25,26 +26,28 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 }
 
-/// WKWebView subclass that removes iOS Safari's "< > Done" web toolbar above the keyboard.
+/// WKWebView subclass that strips iOS Safari's "< > Done" web accessory bar above the keyboard.
 @MainActor
 final class CleanKeyboardWebView: WKWebView {
     func hideKeyboardAccessoryBar() {
-        guard let contentView = scrollView.subviews.first(where: {
-            String(describing: type(of: $0)).hasPrefix("WKContent")
-        }) else { return }
-
-        let origClass: AnyClass = type(of: contentView)
-        let subName = "\(origClass)_RetrogramNoBar"
-        if let existing = NSClassFromString(subName) {
-            object_setClass(contentView, existing)
+        for subview in scrollView.subviews {
+            let name = String(describing: type(of: subview))
+            guard name.hasPrefix("WKContent") else { continue }
+            let origClass: AnyClass = type(of: subview)
+            if name.hasSuffix("_RetrogramNoBar") { return }
+            let subName = "\(name)_RetrogramNoBar"
+            if let existing = NSClassFromString(subName) {
+                object_setClass(subview, existing)
+                return
+            }
+            guard let subClass = objc_allocateClassPair(origClass, subName, 0) else { return }
+            let block: @convention(block) (AnyObject) -> AnyObject? = { _ in nil }
+            let imp = imp_implementationWithBlock(block)
+            class_addMethod(subClass, #selector(getter: UIResponder.inputAccessoryView), imp, "@@:")
+            objc_registerClassPair(subClass)
+            object_setClass(subview, subClass)
             return
         }
-        guard let subClass = objc_allocateClassPair(origClass, subName, 0) else { return }
-        let block: @convention(block) (AnyObject) -> AnyObject? = { _ in nil }
-        let imp = imp_implementationWithBlock(block)
-        class_addMethod(subClass, #selector(getter: UIResponder.inputAccessoryView), imp, "@@:")
-        objc_registerClassPair(subClass)
-        object_setClass(contentView, subClass)
     }
 }
 
@@ -58,7 +61,7 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
     private let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
     private let notifyFeedback = UINotificationFeedbackGenerator()
 
-    // Retrogram's top bar is caramel or deep brown, so the status bar text is always white.
+    // Retrogram's top bar is caramel or deep brown, so the status bar text is always crisp white.
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
     override func loadView() {
@@ -72,13 +75,19 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         webView.uiDelegate = self
         webView.navigationDelegate = self
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.scrollsToTop = true
+        webView.scrollView.keyboardDismissMode = .interactive
         webView.allowsBackForwardNavigationGestures = true
         webView.hideKeyboardAccessoryBar()
 
-        let espresso = UIColor(red: 0.231, green: 0.165, blue: 0.122, alpha: 1)
+        let adaptiveBg = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.078, green: 0.078, blue: 0.082, alpha: 1) // #141415 charcoal
+                : UIColor(red: 0.925, green: 0.894, blue: 0.847, alpha: 1) // #ece4d8 cream linen
+        }
         webView.isOpaque = false
-        webView.backgroundColor = espresso
-        webView.scrollView.backgroundColor = espresso
+        webView.backgroundColor = adaptiveBg
+        webView.scrollView.backgroundColor = adaptiveBg
 
         self.webView = webView
         view = webView
@@ -88,7 +97,17 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         super.viewDidLoad()
         lightImpact.prepare()
         mediumImpact.prepare()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleKeyboardWillShow),
+            name: UIResponder.keyboardWillShowNotification,
+            object: nil
+        )
         loadApp()
+    }
+
+    @objc private func handleKeyboardWillShow() {
+        webView.hideKeyboardAccessoryBar()
     }
 
     @objc private func loadApp() {
@@ -148,7 +167,6 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
             return
         }
         let host = (url.host ?? "").lowercased()
-        // Keep Retrogram app & Supabase auth/storage inside the app; open external websites in Safari.
         if navigationAction.navigationType == .linkActivated,
            url.scheme == "http" || url.scheme == "https",
            host != "retrogramapp.github.io",
@@ -183,7 +201,11 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         if offlineOverlay != nil { return }
         let overlay = UIView(frame: view.bounds)
         overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        overlay.backgroundColor = UIColor(red: 0.078, green: 0.078, blue: 0.082, alpha: 1)
+        overlay.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.078, green: 0.078, blue: 0.082, alpha: 1)
+                : UIColor(red: 0.925, green: 0.894, blue: 0.847, alpha: 1)
+        }
 
         let stack = UIStackView()
         stack.axis = .vertical
@@ -194,12 +216,12 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         let title = UILabel()
         title.text = "You're Offline"
         title.font = .boldSystemFont(ofSize: 22)
-        title.textColor = UIColor(red: 0.95, green: 0.92, blue: 0.89, alpha: 1)
+        title.textColor = UIColor { $0.userInterfaceStyle == .dark ? .white : UIColor(red: 0.165, green: 0.125, blue: 0.102, alpha: 1) }
 
         let sub = UILabel()
         sub.text = "Connect to Wi-Fi or cellular data to load Retrogram."
         sub.font = .systemFont(ofSize: 15)
-        sub.textColor = UIColor(red: 0.65, green: 0.62, blue: 0.59, alpha: 1)
+        sub.textColor = UIColor(red: 0.56, green: 0.52, blue: 0.48, alpha: 1)
         sub.numberOfLines = 0
         sub.textAlignment = .center
 
