@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.1</string>
+	<string>2.2</string>
 	<key>CFBundleVersion</key>
-	<string>3</string>
+	<string>4</string>
 	<key>CFBundleSupportedPlatforms</key>
 	<array>
 		<string>iPhoneOS</string>
@@ -66,5 +66,7 @@
 	<string>Retrogram lets you take photos and short videos to share.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Retrogram uses your microphone when recording 15-second videos.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Retrogram uses your location when you choose to tag where a photo was taken.</string>
 </dict>
 </plist>

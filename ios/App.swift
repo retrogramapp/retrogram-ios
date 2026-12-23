@@ -1,15 +1,18 @@
-// Retrogram for iPhone (v2.1): native Swift shell loading https://retrogramapp.github.io/
+// Retrogram for iPhone (v2.2): native Swift shell loading https://retrogramapp.github.io/
 // Native iPhone 18 Pro enhancements:
-//  - Zero status-bar blur (native UIViewController status bar + full-bleed WKWebView)
+//  - Zero status-bar blur (native UIViewController status bar + instant html.native-ios injection)
 //  - Dynamic Light/Dark launch backing matching Retrogram's cream linen / charcoal surfaces
 //  - Clean iMessage-style keyboard (removes Safari's "< > Done" web toolbar on every focus)
+//  - AVAudioSession playback category so Music & Video audio plays even with Silent Switch ON
+//  - Native GPS permission support (NSLocationWhenInUseUsageDescription)
 //  - Real haptic feedback (UIImpactFeedbackGenerator / UINotificationFeedbackGenerator)
-//  - Native iOS Share Sheet (UIActivityViewController)
+//  - Native iOS Share Sheet (UIActivityViewController) + external link handling
 //  - Native status-bar tap scroll-to-top + offline fallback screen with Retry
 //  - Auto-updates automatically whenever retrogramapp.github.io is updated
 
 import UIKit
 import WebKit
+import AVFoundation
 import ObjectiveC.runtime
 
 @main
@@ -18,6 +21,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try? AVAudioSession.sharedInstance().setActive(true)
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.rootViewController = WebViewController()
         window.makeKeyAndVisible()
@@ -70,6 +75,12 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(self, name: "retrogram")
+        let nativeCssFlag = WKUserScript(
+            source: "document.documentElement.classList.add('native-ios');",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(nativeCssFlag)
 
         let webView = CleanKeyboardWebView(frame: .zero, configuration: config)
         webView.uiDelegate = self
@@ -176,6 +187,15 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
             return
         }
         decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url,
+           url.scheme == "http" || url.scheme == "https" {
+            UIApplication.shared.open(url)
+        }
+        return nil
     }
 
     // MARK: Fallback JS Alert / Confirm Panels
