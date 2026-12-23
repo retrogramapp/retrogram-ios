@@ -1,11 +1,15 @@
-// Retrogram for iPhone: a native shell that runs the Retrogram web app
-// fully offline (demo mode) from files bundled inside the app.
-//
-// Files are served through a private "retrogram://" address instead of
-// file://, because iOS blocks the app's JavaScript modules on file:// pages.
+// Retrogram for iPhone (v2): native Swift shell loading https://retrogramapp.github.io/
+// Adds native iPhone features that Safari PWAs can't provide:
+//  - Zero status-bar blur (native UIViewController status bar + full-bleed WKWebView)
+//  - Clean iMessage-style keyboard (removes Safari's "< > Done" web accessory bar)
+//  - Real haptic feedback (UIImpactFeedbackGenerator / UINotificationFeedbackGenerator)
+//  - Native iOS Share Sheet (UIActivityViewController)
+//  - Native offline fallback screen with Retry
+//  - Auto-updates automatically whenever retrogramapp.github.io is updated
 
 import UIKit
 import WebKit
+import ObjectiveC.runtime
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -21,81 +25,60 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 }
 
-/// Hands the web view the app's bundled files (index.html, css, js, img).
+/// WKWebView subclass that removes iOS Safari's "< > Done" web toolbar above the keyboard.
 @MainActor
-final class BundleSchemeHandler: NSObject, WKURLSchemeHandler {
-    static let scheme = "retrogram"
+final class CleanKeyboardWebView: WKWebView {
+    func hideKeyboardAccessoryBar() {
+        guard let contentView = scrollView.subviews.first(where: {
+            String(describing: type(of: $0)).hasPrefix("WKContent")
+        }) else { return }
 
-    private let root = Bundle.main.bundleURL.appendingPathComponent("web", isDirectory: true)
-    private let mimeTypes: [String: String] = [
-        "html": "text/html; charset=utf-8",
-        "js": "text/javascript; charset=utf-8",
-        "css": "text/css; charset=utf-8",
-        "svg": "image/svg+xml",
-        "png": "image/png",
-        "jpg": "image/jpeg",
-        "jpeg": "image/jpeg",
-        "json": "application/json",
-        "webmanifest": "application/manifest+json",
-    ]
-
-    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
-        guard let url = urlSchemeTask.request.url else { return }
-        var path = url.path
-        if path.isEmpty || path == "/" { path = "/index.html" }
-
-        let fileURL = root.appendingPathComponent(String(path.dropFirst())).standardizedFileURL
-        // Only ever serve files from inside the bundled "web" folder.
-        guard fileURL.path.hasPrefix(root.standardizedFileURL.path),
-              let data = try? Data(contentsOf: fileURL) else {
-            urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
+        let origClass: AnyClass = type(of: contentView)
+        let subName = "\(origClass)_RetrogramNoBar"
+        if let existing = NSClassFromString(subName) {
+            object_setClass(contentView, existing)
             return
         }
-
-        let mime = mimeTypes[fileURL.pathExtension.lowercased()] ?? "application/octet-stream"
-        let headers = [
-            "Content-Type": mime,
-            "Content-Length": String(data.count),
-            "Cache-Control": "no-cache",
-        ]
-        guard let response = HTTPURLResponse(url: url, statusCode: 200,
-                                             httpVersion: "HTTP/1.1", headerFields: headers) else {
-            urlSchemeTask.didFailWithError(URLError(.cannotParseResponse))
-            return
-        }
-        urlSchemeTask.didReceive(response)
-        urlSchemeTask.didReceive(data)
-        urlSchemeTask.didFinish()
+        guard let subClass = objc_allocateClassPair(origClass, subName, 0) else { return }
+        let block: @convention(block) (AnyObject) -> AnyObject? = { _ in nil }
+        let imp = imp_implementationWithBlock(block)
+        class_addMethod(subClass, #selector(getter: UIResponder.inputAccessoryView), imp, "@@:")
+        objc_registerClassPair(subClass)
+        object_setClass(contentView, subClass)
     }
-
-    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
 }
 
-final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDelegate {
-    private var webView: WKWebView!
-    private let schemeHandler = BundleSchemeHandler()
+@MainActor
+final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+    private static let appURL = URL(string: "https://retrogramapp.github.io/")!
+    private var webView: CleanKeyboardWebView!
+    private var offlineOverlay: UIView?
 
-    // Retrogram's top bar is caramel or deep brown, so the clock and battery are white.
+    private let lightImpact = UIImpactFeedbackGenerator(style: .light)
+    private let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
+    private let notifyFeedback = UINotificationFeedbackGenerator()
+
+    // Retrogram's top bar is caramel or deep brown, so the status bar text is always white.
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
     override func loadView() {
         let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(schemeHandler, forURLScheme: BundleSchemeHandler.scheme)
-        config.websiteDataStore = .default()          // keeps demo posts between launches
+        config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.userContentController.add(self, name: "retrogram")
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = CleanKeyboardWebView(frame: .zero, configuration: config)
         webView.uiDelegate = self
         webView.navigationDelegate = self
-        // Let the page draw under the Dynamic Island and home indicator;
-        // the app's own CSS keeps its bars clear of them.
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.allowsBackForwardNavigationGestures = true
+        webView.hideKeyboardAccessoryBar()
 
-        let brown = UIColor(red: 0.231, green: 0.165, blue: 0.122, alpha: 1)
+        let espresso = UIColor(red: 0.231, green: 0.165, blue: 0.122, alpha: 1)
         webView.isOpaque = false
-        webView.backgroundColor = brown
-        webView.scrollView.backgroundColor = brown
+        webView.backgroundColor = espresso
+        webView.scrollView.backgroundColor = espresso
 
         self.webView = webView
         view = webView
@@ -103,12 +86,81 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        if let start = URL(string: "\(BundleSchemeHandler.scheme)://app/index.html") {
-            webView.load(URLRequest(url: start))
+        lightImpact.prepare()
+        mediumImpact.prepare()
+        loadApp()
+    }
+
+    @objc private func loadApp() {
+        hideOfflineScreen()
+        var req = URLRequest(url: Self.appURL)
+        req.cachePolicy = .reloadRevalidatingCacheData
+        webView.load(req)
+    }
+
+    // MARK: Native Bridge (window.webkit.messageHandlers.retrogram.postMessage)
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any],
+              let type = body["type"] as? String else { return }
+
+        if type == "haptic" {
+            let style = (body["style"] as? String) ?? "light"
+            switch style {
+            case "medium":
+                mediumImpact.impactOccurred()
+                mediumImpact.prepare()
+            case "success":
+                notifyFeedback.notificationOccurred(.success)
+                notifyFeedback.prepare()
+            default:
+                lightImpact.impactOccurred()
+                lightImpact.prepare()
+            }
+        } else if type == "share" {
+            var items: [Any] = []
+            if let title = body["title"] as? String, !title.isEmpty { items.append(title) }
+            if let urlStr = body["url"] as? String, let url = URL(string: urlStr) { items.append(url) }
+            guard !items.isEmpty else { return }
+            let vc = UIActivityViewController(activityItems: items, applicationActivities: nil)
+            vc.popoverPresentationController?.sourceView = view
+            present(vc, animated: true)
         }
     }
 
-    // MARK: Pop-ups from the page (alert / confirm, e.g. "Delete this photo?")
+    // MARK: Navigation & Offline Handling
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        hideOfflineScreen()
+        self.webView.hideKeyboardAccessoryBar()
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        if nsErr.code == NSURLErrorCancelled { return }
+        showOfflineScreen()
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        let host = (url.host ?? "").lowercased()
+        // Keep Retrogram app & Supabase auth/storage inside the app; open external websites in Safari.
+        if navigationAction.navigationType == .linkActivated,
+           url.scheme == "http" || url.scheme == "https",
+           host != "retrogramapp.github.io",
+           !host.hasSuffix(".supabase.co") {
+            UIApplication.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    // MARK: Fallback JS Alert / Confirm Panels
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
@@ -125,17 +177,59 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         present(alert, animated: true)
     }
 
-    // MARK: Links that leave the app open in Safari
+    // MARK: Offline Overlay
 
-    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if let url = navigationAction.request.url,
-           let scheme = url.scheme?.lowercased(),
-           scheme == "http" || scheme == "https" {
-            UIApplication.shared.open(url)
-            decisionHandler(.cancel)
-            return
-        }
-        decisionHandler(.allow)
+    private func showOfflineScreen() {
+        if offlineOverlay != nil { return }
+        let overlay = UIView(frame: view.bounds)
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        overlay.backgroundColor = UIColor(red: 0.078, green: 0.078, blue: 0.082, alpha: 1)
+
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let title = UILabel()
+        title.text = "You're Offline"
+        title.font = .boldSystemFont(ofSize: 22)
+        title.textColor = UIColor(red: 0.95, green: 0.92, blue: 0.89, alpha: 1)
+
+        let sub = UILabel()
+        sub.text = "Connect to Wi-Fi or cellular data to load Retrogram."
+        sub.font = .systemFont(ofSize: 15)
+        sub.textColor = UIColor(red: 0.65, green: 0.62, blue: 0.59, alpha: 1)
+        sub.numberOfLines = 0
+        sub.textAlignment = .center
+
+        var cfg = UIButton.Configuration.filled()
+        cfg.title = "Try Again"
+        cfg.baseBackgroundColor = UIColor(red: 0.627, green: 0.443, blue: 0.333, alpha: 1)
+        cfg.baseForegroundColor = .white
+        cfg.cornerStyle = .medium
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 28, bottom: 12, trailing: 28)
+        let btn = UIButton(configuration: cfg)
+        btn.addTarget(self, action: #selector(loadApp), for: .touchUpInside)
+
+        stack.addArrangedSubview(title)
+        stack.addArrangedSubview(sub)
+        stack.addArrangedSubview(btn)
+        overlay.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: overlay.leadingAnchor, constant: 32),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: overlay.trailingAnchor, constant: -32),
+        ])
+
+        view.addSubview(overlay)
+        offlineOverlay = overlay
+    }
+
+    private func hideOfflineScreen() {
+        offlineOverlay?.removeFromSuperview()
+        offlineOverlay = nil
     }
 }

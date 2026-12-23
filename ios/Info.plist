@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>2.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>CFBundleSupportedPlatforms</key>
 	<array>
 		<string>iPhoneOS</string>
@@ -59,8 +59,12 @@
 		</dict>
 	</dict>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Retrogram lets you pick photos to share.</string>
+	<string>Retrogram lets you pick photos and 15-second videos to share.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Retrogram saves photos you choose to keep in your library.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Retrogram lets you take a photo to share.</string>
+	<string>Retrogram lets you take photos and short videos to share.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Retrogram uses your microphone when recording 15-second videos.</string>
 </dict>
 </plist>
