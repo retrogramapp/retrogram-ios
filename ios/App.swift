@@ -1,16 +1,18 @@
-// Retrogram for iPhone (v2.4): native Swift shell loading https://retrogramapp.github.io/
+// Retrogram for iPhone (v2.5): native Swift shell loading https://retrogramapp.github.io/
 // Native iPhone 18 Pro / 16 Pro Max enhancements:
 //  - True native AVFoundation 2011 iOS 5 Retrogram Camera:
+//      * Full-bleed 9:16 default viewfinder with ZERO black borders (toggles 9:16 / 4:5 / 1:1)
+//      * Seamless 1:1-ish caramel-leather shutter button matching the bottom menu camera icon
 //      * Real 0.5x / 1x / 2x / 3x optical lenses + smooth draggable zoom ruler (0.5x -> 6x)
 //      * Mathematically symmetrical 8-blade mechanical aperture iris shutter
 //      * Always-visible Photo & Video icons flanking the 2011 sliding switch
 //      * Real latest iPhone Camera Roll photo thumbnail on bottom-left gallery button (PhotoKit)
-//      * Frame aspect toggle (1:1 / 4:5 / Full) + full-sensor Apple HDR capture for any post ratio
 //      * Direct native save to iPhone Photos library (PhotoKit) for photos & 15s videos
+//  - Native PhotoKit Recents & Albums Gallery Picker (Tile #1 = Retrogram Camera + all iPhone Albums!)
 //  - Zero status-bar blur (native UIViewController status bar + instant html.native-ios injection)
 //  - Dynamic Light/Dark launch backing matching Retrogram's cream linen / charcoal surfaces
 //  - Clean iMessage-style keyboard (removes Safari's "< > Done" web toolbar on every focus)
-//  - AVAudioSession playback category so Music & Video audio plays even with Silent Switch ON
+//  - AVAudioSession playback category so Music & Video audio plays automatically even with Silent Switch ON
 //  - Native GPS permission support, real haptic feedback, native iOS Share Sheet
 
 import UIKit
@@ -79,7 +81,7 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(self, name: "retrogram")
         let nativeInitScript = WKUserScript(
-            source: "document.documentElement.classList.add('native-ios');window.__rgNativeCamera=true;window.__rgNativeSavePhotos=true;",
+            source: "document.documentElement.classList.add('native-ios');window.__rgNativeCamera=true;window.__rgNativeSavePhotos=true;window.__rgNativeGalleryPicker=true;",
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         )
@@ -160,7 +162,11 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
             present(vc, animated: true)
         } else if type == "openCamera" {
             let allowVideo = (body["allowVideo"] as? Bool) ?? true
-            presentNativeCamera(allowVideo: allowVideo)
+            let defaultAspect = (body["defaultAspect"] as? String) ?? "9:16"
+            presentNativeCamera(allowVideo: allowVideo, defaultAspect: defaultAspect)
+        } else if type == "openGalleryPicker" {
+            let allowMulti = (body["allowMulti"] as? Bool) ?? true
+            presentNativeGalleryPicker(allowMulti: allowMulti)
         } else if type == "saveToPhotos" {
             let kind = (body["kind"] as? String) ?? "image"
             let b64 = (body["data"] as? String) ?? ""
@@ -227,8 +233,8 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         webView.evaluateJavaScript("window.__rgNativeSaveResult && window.__rgNativeSaveResult(\(json));")
     }
 
-    private func presentNativeCamera(allowVideo: Bool) {
-        let camVC = RetrogramCameraViewController(allowVideo: allowVideo) { [weak self] payload in
+    private func presentNativeCamera(allowVideo: Bool, defaultAspect: String = "9:16") {
+        let camVC = RetrogramCameraViewController(allowVideo: allowVideo, defaultAspect: defaultAspect) { [weak self] payload in
             guard let self else { return }
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try? AVAudioSession.sharedInstance().setActive(true)
@@ -243,6 +249,20 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
         webView.evaluateJavaScript("window.__rgNativeCameraResult && window.__rgNativeCameraResult(\(json));")
+    }
+
+    private func presentNativeGalleryPicker(allowMulti: Bool) {
+        let galVC = RetrogramGalleryPickerViewController(allowMulti: allowMulti) { [weak self] payload in
+            self?.deliverGalleryPayload(payload)
+        }
+        galVC.modalPresentationStyle = .fullScreen
+        present(galVC, animated: true)
+    }
+
+    private func deliverGalleryPayload(_ payload: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.__rgNativeGalleryResult && window.__rgNativeGalleryResult(\(json));")
     }
 
     // MARK: Navigation & Offline Handling
@@ -383,7 +403,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
 
     private var position: AVCaptureDevice.Position = .back
     private var flashMode: AVCaptureDevice.FlashMode = .auto
-    private var frameAspect: String = "1:1" // "1:1" | "4:5" | "orig"
+    private var frameAspect: String = "9:16" // "9:16" (default full-bleed) | "4:5" | "1:1"
     private var isVideoMode = false
     private var isRecording = false
     private var showGrid = true
@@ -399,7 +419,9 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
 
     // UI Elements
     private let previewContainer = UIView()
-    private var previewAspectConstraint: NSLayoutConstraint?
+    private var fullBleedConstraints: [NSLayoutConstraint] = []
+    private var framedConstraints: [NSLayoutConstraint] = []
+    private var framedAspectConstraint: NSLayoutConstraint?
     private let previewLayer = AVCaptureVideoPreviewLayer()
     private let gridOverlay = GridOverlayView()
     private let focusBox = FocusReticleView()
@@ -409,7 +431,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
     private let topBar = UIView()
     private let flashBtn = GlossyPillButton(title: "Auto", symbol: "bolt.fill")
     private let gridBtn = GlossyPillButton(title: nil, symbol: "grid")
-    private let arBtn = GlossyPillButton(title: "1:1", symbol: nil)
+    private let arBtn = GlossyPillButton(title: "9:16", symbol: nil)
     private let flipBtn = GlossyPillButton(title: nil, symbol: "arrow.triangle.2.circlepath.camera.fill")
     private let closeBtn = GlossyPillButton(title: nil, symbol: "xmark")
 
@@ -451,8 +473,9 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
-    init(allowVideo: Bool, onFinish: @escaping ([String: Any]) -> Void) {
+    init(allowVideo: Bool, defaultAspect: String = "9:16", onFinish: @escaping ([String: Any]) -> Void) {
         self.allowVideo = allowVideo
+        self.frameAspect = (defaultAspect == "1:1" || defaultAspect == "4:5") ? defaultAspect : "9:16"
         self.onFinish = onFinish
         super.init(nibName: nil, bundle: nil)
     }
@@ -530,55 +553,12 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
     // MARK: - Build Classic 2011 iOS 5 Retrogram UI
 
     private func setupUI() {
-        // 1. Top floating pill bar
-        topBar.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(topBar)
-
-        flashBtn.addTarget(self, action: #selector(tapFlash), for: .touchUpInside)
-        gridBtn.isActive = true
-        gridBtn.addTarget(self, action: #selector(tapGrid), for: .touchUpInside)
-        arBtn.addTarget(self, action: #selector(tapAspect), for: .touchUpInside)
-        flipBtn.addTarget(self, action: #selector(tapFlip), for: .touchUpInside)
-        closeBtn.addTarget(self, action: #selector(tapClose), for: .touchUpInside)
-
-        let leftStack = UIStackView(arrangedSubviews: [flashBtn, gridBtn, arBtn])
-        leftStack.spacing = 7
-        leftStack.translatesAutoresizingMaskIntoConstraints = false
-
-        let rightStack = UIStackView(arrangedSubviews: [flipBtn, closeBtn])
-        rightStack.spacing = 7
-        rightStack.translatesAutoresizingMaskIntoConstraints = false
-
-        topBar.addSubview(leftStack)
-        topBar.addSubview(rightStack)
-
-        // 2. Recording timer pill
-        recPill.translatesAutoresizingMaskIntoConstraints = false
-        recPill.backgroundColor = UIColor(red: 0.09, green: 0.055, blue: 0.043, alpha: 0.88)
-        recPill.layer.cornerRadius = 14
-        recPill.layer.borderWidth = 1
-        recPill.layer.borderColor = UIColor(white: 1, alpha: 0.18).cgColor
-        recPill.isHidden = true
-
-        recDot.translatesAutoresizingMaskIntoConstraints = false
-        recDot.backgroundColor = UIColor(red: 1.0, green: 0.26, blue: 0.31, alpha: 1)
-        recDot.layer.cornerRadius = 4.5
-
-        recLabel.translatesAutoresizingMaskIntoConstraints = false
-        recLabel.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .bold)
-        recLabel.textColor = UIColor(red: 1.0, green: 0.98, blue: 0.95, alpha: 1)
-        recLabel.text = "00:00 / 00:15"
-
-        recPill.addSubview(recDot)
-        recPill.addSubview(recLabel)
-        view.addSubview(recPill)
-
-        // 3. Multi-Aspect Viewfinder Stage (default 1:1, smoothly toggles 1:1 / 4:5 / Full)
+        // 1. Full-bleed 9:16 Viewfinder Stage (zero black borders by default; toggles 9:16 / 4:5 / 1:1)
         previewContainer.translatesAutoresizingMaskIntoConstraints = false
-        previewContainer.backgroundColor = UIColor(red: 0.05, green: 0.04, blue: 0.03, alpha: 1)
+        previewContainer.backgroundColor = UIColor(red: 0.04, green: 0.03, blue: 0.025, alpha: 1)
         previewContainer.clipsToBounds = true
-        previewContainer.layer.borderWidth = 0.5
-        previewContainer.layer.borderColor = UIColor(red: 1.0, green: 0.94, blue: 0.88, alpha: 0.14).cgColor
+        previewContainer.layer.cornerRadius = 18
+        previewContainer.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         view.addSubview(previewContainer)
 
         previewLayer.session = session
@@ -625,7 +605,52 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         let pinchZoom = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
         previewContainer.addGestureRecognizer(pinchZoom)
 
-        // 4. Bottom 2011 iOS 5 Brushed Dark-Espresso Metallic Deck
+        // 2. Top floating pill bar (floats transparently over full-bleed 9:16 viewfinder!)
+        topBar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(topBar)
+
+        flashBtn.addTarget(self, action: #selector(tapFlash), for: .touchUpInside)
+        gridBtn.isActive = true
+        gridBtn.addTarget(self, action: #selector(tapGrid), for: .touchUpInside)
+        arBtn.setLabel(frameAspect, symbol: nil)
+        arBtn.isActive = frameAspect != "9:16"
+        arBtn.addTarget(self, action: #selector(tapAspect), for: .touchUpInside)
+        flipBtn.addTarget(self, action: #selector(tapFlip), for: .touchUpInside)
+        closeBtn.addTarget(self, action: #selector(tapClose), for: .touchUpInside)
+
+        let leftStack = UIStackView(arrangedSubviews: [flashBtn, gridBtn, arBtn])
+        leftStack.spacing = 7
+        leftStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let rightStack = UIStackView(arrangedSubviews: [flipBtn, closeBtn])
+        rightStack.spacing = 7
+        rightStack.translatesAutoresizingMaskIntoConstraints = false
+
+        topBar.addSubview(leftStack)
+        topBar.addSubview(rightStack)
+
+        // 3. Recording timer pill
+        recPill.translatesAutoresizingMaskIntoConstraints = false
+        recPill.backgroundColor = UIColor(red: 0.09, green: 0.055, blue: 0.043, alpha: 0.88)
+        recPill.layer.cornerRadius = 14
+        recPill.layer.borderWidth = 1
+        recPill.layer.borderColor = UIColor(white: 1, alpha: 0.18).cgColor
+        recPill.isHidden = true
+
+        recDot.translatesAutoresizingMaskIntoConstraints = false
+        recDot.backgroundColor = UIColor(red: 1.0, green: 0.26, blue: 0.31, alpha: 1)
+        recDot.layer.cornerRadius = 4.5
+
+        recLabel.translatesAutoresizingMaskIntoConstraints = false
+        recLabel.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .bold)
+        recLabel.textColor = UIColor(red: 1.0, green: 0.98, blue: 0.95, alpha: 1)
+        recLabel.text = "00:00 / 00:15"
+
+        recPill.addSubview(recDot)
+        recPill.addSubview(recLabel)
+        view.addSubview(recPill)
+
+        // 4. Bottom 2011 iOS 5 Brushed Dark-Espresso Deck (aligned cleanly to match web tabbar!)
         deck.translatesAutoresizingMaskIntoConstraints = false
         deckGradient.colors = [
             UIColor(red: 0.34, green: 0.26, blue: 0.20, alpha: 1).cgColor,
@@ -669,46 +694,45 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         libBtn.addSubview(libThumbView)
 
         libFallbackIcon.translatesAutoresizingMaskIntoConstraints = false
-        libFallbackIcon.image = UIImage(systemName: "photo.on.rectangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .semibold))
+        libFallbackIcon.image = UIImage(systemName: "photo.on.rectangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold))
         libFallbackIcon.tintColor = UIColor(red: 0.95, green: 0.91, blue: 0.85, alpha: 1)
         libFallbackIcon.isUserInteractionEnabled = false
         libBtn.addSubview(libFallbackIcon)
 
-        // Center: ICONIC 2011 iOS 5 Raised Brushed-Metallic Oval/Pill Shutter Button
+        // Center: 1:1-ish Raised Caramel-Leather Shutter Button matching the bottom tabbar camera button identically!
         shutterWell.translatesAutoresizingMaskIntoConstraints = false
         shutterWell.backgroundColor = UIColor(red: 0.06, green: 0.045, blue: 0.035, alpha: 1)
-        shutterWell.layer.cornerRadius = 27
+        shutterWell.layer.cornerRadius = 14
         shutterWell.layer.borderWidth = 1
         shutterWell.layer.borderColor = UIColor(red: 1.0, green: 0.94, blue: 0.88, alpha: 0.18).cgColor
         deck.addSubview(shutterWell)
 
         shutterBtn.translatesAutoresizingMaskIntoConstraints = false
-        shutterBtn.layer.cornerRadius = 23
+        shutterBtn.layer.cornerRadius = 11
         shutterBtn.clipsToBounds = true
         shutterBtn.layer.borderWidth = 1
-        shutterBtn.layer.borderColor = UIColor(red: 0.12, green: 0.08, blue: 0.06, alpha: 1).cgColor
+        shutterBtn.layer.borderColor = UIColor(red: 0.19, green: 0.11, blue: 0.06, alpha: 1).cgColor
         shutterGrad.colors = [
-            UIColor(red: 1.0, green: 0.98, blue: 0.95, alpha: 1).cgColor,
-            UIColor(red: 0.93, green: 0.89, blue: 0.84, alpha: 1).cgColor,
-            UIColor(red: 0.81, green: 0.75, blue: 0.68, alpha: 1).cgColor,
-            UIColor(red: 0.90, green: 0.85, blue: 0.79, alpha: 1).cgColor,
+            UIColor(red: 0.816, green: 0.639, blue: 0.494, alpha: 1).cgColor, // #d0a37e --cam-hi
+            UIColor(red: 0.627, green: 0.443, blue: 0.333, alpha: 1).cgColor, // #a07155 --cam
+            UIColor(red: 0.431, green: 0.278, blue: 0.188, alpha: 1).cgColor, // #6e4730 --cam-lo
         ]
-        shutterGrad.locations = [0.0, 0.47, 0.51, 1.0]
+        shutterGrad.locations = [0.0, 0.5, 1.0]
         shutterBtn.layer.insertSublayer(shutterGrad, at: 0)
         shutterBtn.addTarget(self, action: #selector(tapShutter), for: .touchUpInside)
         shutterWell.addSubview(shutterBtn)
 
         shutterIcon.translatesAutoresizingMaskIntoConstraints = false
-        shutterIcon.image = UIImage(systemName: "camera.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .bold))
-        shutterIcon.tintColor = UIColor(red: 0.18, green: 0.13, blue: 0.09, alpha: 1)
+        shutterIcon.image = UIImage(systemName: "camera.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .bold))
+        shutterIcon.tintColor = UIColor(red: 1.0, green: 0.98, blue: 0.95, alpha: 1)
         shutterIcon.isUserInteractionEnabled = false
         shutterBtn.addSubview(shutterIcon)
 
         recDotInner.translatesAutoresizingMaskIntoConstraints = false
-        recDotInner.backgroundColor = UIColor(red: 0.85, green: 0.15, blue: 0.21, alpha: 1)
+        recDotInner.backgroundColor = UIColor(red: 0.88, green: 0.16, blue: 0.22, alpha: 1)
         recDotInner.layer.cornerRadius = 9.5
-        recDotInner.layer.borderWidth = 1
-        recDotInner.layer.borderColor = UIColor(red: 0.42, green: 0.05, blue: 0.08, alpha: 0.7).cgColor
+        recDotInner.layer.borderWidth = 1.5
+        recDotInner.layer.borderColor = UIColor(red: 1.0, green: 0.96, blue: 0.92, alpha: 0.85).cgColor
         recDotInner.isUserInteractionEnabled = false
         recDotInner.isHidden = true
         shutterBtn.addSubview(recDotInner)
@@ -762,9 +786,14 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         let progW = recProgressFill.widthAnchor.constraint(equalToConstant: 0)
         recProgressWidth = progW
 
-        let arC = previewContainer.heightAnchor.constraint(equalTo: previewContainer.widthAnchor, multiplier: 1.0)
-        arC.priority = UILayoutPriority(999)
-        previewAspectConstraint = arC
+        fullBleedConstraints = [
+            previewContainer.topAnchor.constraint(equalTo: view.topAnchor),
+            previewContainer.bottomAnchor.constraint(equalTo: deck.topAnchor),
+        ]
+        let boxCenterY = previewContainer.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -14)
+        let boxTopMin = previewContainer.topAnchor.constraint(greaterThanOrEqualTo: topBar.bottomAnchor, constant: 8)
+        let boxBottomMax = previewContainer.bottomAnchor.constraint(lessThanOrEqualTo: deck.topAnchor, constant: -8)
+        framedConstraints = [boxCenterY, boxTopMin, boxBottomMax]
 
         NSLayoutConstraint.activate([
             topBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
@@ -790,10 +819,6 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
 
             previewContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             previewContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            previewContainer.topAnchor.constraint(greaterThanOrEqualTo: topBar.bottomAnchor, constant: 8),
-            previewContainer.bottomAnchor.constraint(lessThanOrEqualTo: deck.topAnchor, constant: -8),
-            previewContainer.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -14),
-            arC,
 
             gridOverlay.topAnchor.constraint(equalTo: previewContainer.topAnchor),
             gridOverlay.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor),
@@ -806,7 +831,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
             irisView.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor),
 
             zoomPill.centerXAnchor.constraint(equalTo: previewContainer.centerXAnchor),
-            zoomPill.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor, constant: -12),
+            zoomPill.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor, constant: -14),
             zoomPill.heightAnchor.constraint(equalToConstant: 31),
 
             zoomDial.centerXAnchor.constraint(equalTo: previewContainer.centerXAnchor),
@@ -817,7 +842,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
             deck.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             deck.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             deck.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            deck.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -84),
+            deck.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -54),
 
             deckTopLine.topAnchor.constraint(equalTo: deck.topAnchor),
             deckTopLine.leadingAnchor.constraint(equalTo: deck.leadingAnchor),
@@ -834,14 +859,14 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
             progW,
 
             shutterWell.centerXAnchor.constraint(equalTo: deck.centerXAnchor),
-            shutterWell.topAnchor.constraint(equalTo: deck.topAnchor, constant: 13),
-            shutterWell.widthAnchor.constraint(equalToConstant: 96),
-            shutterWell.heightAnchor.constraint(equalToConstant: 54),
+            shutterWell.topAnchor.constraint(equalTo: deck.topAnchor, constant: 1),
+            shutterWell.widthAnchor.constraint(equalToConstant: 56),
+            shutterWell.heightAnchor.constraint(equalToConstant: 52),
 
             shutterBtn.centerXAnchor.constraint(equalTo: shutterWell.centerXAnchor),
             shutterBtn.centerYAnchor.constraint(equalTo: shutterWell.centerYAnchor),
-            shutterBtn.widthAnchor.constraint(equalToConstant: 88),
-            shutterBtn.heightAnchor.constraint(equalToConstant: 46),
+            shutterBtn.widthAnchor.constraint(equalToConstant: 48),
+            shutterBtn.heightAnchor.constraint(equalToConstant: 44),
 
             shutterIcon.centerXAnchor.constraint(equalTo: shutterBtn.centerXAnchor),
             shutterIcon.centerYAnchor.constraint(equalTo: shutterBtn.centerYAnchor),
@@ -853,8 +878,8 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
 
             libBtn.leadingAnchor.constraint(equalTo: deck.leadingAnchor, constant: 18),
             libBtn.centerYAnchor.constraint(equalTo: shutterWell.centerYAnchor),
-            libBtn.widthAnchor.constraint(equalToConstant: 46),
-            libBtn.heightAnchor.constraint(equalToConstant: 46),
+            libBtn.widthAnchor.constraint(equalToConstant: 42),
+            libBtn.heightAnchor.constraint(equalToConstant: 42),
 
             libThumbView.topAnchor.constraint(equalTo: libBtn.topAnchor, constant: 2),
             libThumbView.bottomAnchor.constraint(equalTo: libBtn.bottomAnchor, constant: -2),
@@ -885,6 +910,38 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
             flashBurstView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             flashBurstView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
+
+        applyAspectLayout(animated: false)
+    }
+
+    private func applyAspectLayout(animated: Bool) {
+        NSLayoutConstraint.deactivate(fullBleedConstraints)
+        NSLayoutConstraint.deactivate(framedConstraints)
+        framedAspectConstraint?.isActive = false
+        framedAspectConstraint = nil
+
+        if frameAspect == "9:16" {
+            NSLayoutConstraint.activate(fullBleedConstraints)
+            previewContainer.layer.cornerRadius = 18
+            previewContainer.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            previewContainer.layer.borderWidth = 0
+        } else {
+            let mult: CGFloat = (frameAspect == "4:5") ? 1.25 : 1.0
+            let arC = previewContainer.heightAnchor.constraint(equalTo: previewContainer.widthAnchor, multiplier: mult)
+            arC.priority = UILayoutPriority(999)
+            framedAspectConstraint = arC
+            NSLayoutConstraint.activate(framedConstraints + [arC])
+            previewContainer.layer.cornerRadius = 0
+            previewContainer.layer.borderWidth = 0.5
+            previewContainer.layer.borderColor = UIColor(red: 1.0, green: 0.94, blue: 0.88, alpha: 0.14).cgColor
+        }
+
+        if animated {
+            UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.3) {
+                self.view.layoutIfNeeded()
+                self.previewLayer.frame = self.previewContainer.bounds
+            }
+        }
     }
 
     // MARK: - Camera Permissions & AVFoundation Setup
@@ -1132,31 +1189,20 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
 
     @objc private func tapAspect() {
         lightHaptic.impactOccurred()
-        let mult: CGFloat
-        if frameAspect == "1:1" {
+        if frameAspect == "9:16" {
             frameAspect = "4:5"
             arBtn.setLabel("4:5", symbol: nil)
             arBtn.isActive = true
-            mult = 1.25
         } else if frameAspect == "4:5" {
-            frameAspect = "orig"
-            arBtn.setLabel("Full", symbol: nil)
-            arBtn.isActive = true
-            mult = 1.333
-        } else {
             frameAspect = "1:1"
             arBtn.setLabel("1:1", symbol: nil)
+            arBtn.isActive = true
+        } else {
+            frameAspect = "9:16"
+            arBtn.setLabel("9:16", symbol: nil)
             arBtn.isActive = false
-            mult = 1.0
         }
-        if let old = previewAspectConstraint { old.isActive = false }
-        let next = previewContainer.heightAnchor.constraint(equalTo: previewContainer.widthAnchor, multiplier: mult)
-        next.priority = UILayoutPriority(999)
-        next.isActive = true
-        previewAspectConstraint = next
-        UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.3) {
-            self.view.layoutIfNeeded()
-        }
+        applyAspectLayout(animated: true)
     }
 
     @objc private func tapFlip() {
@@ -1303,7 +1349,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
                 self.finish(with: ["kind": "cancel"])
                 return
             }
-            let normalized = Self.resizePreservingAspect(img, mirror: self.position == .front, maxLongEdge: 1440)
+            let normalized = Self.renderCapturedPhoto(img, mirror: self.position == .front, aspect: self.frameAspect, maxLongEdge: 1440)
             guard let jpg = normalized.jpegData(compressionQuality: 0.88) else {
                 self.finish(with: ["kind": "cancel"])
                 return
@@ -1317,12 +1363,30 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         }
     }
 
-    private static func resizePreservingAspect(_ image: UIImage, mirror: Bool, maxLongEdge: CGFloat) -> UIImage {
+    private static func renderCapturedPhoto(_ image: UIImage, mirror: Bool, aspect: String, maxLongEdge: CGFloat) -> UIImage {
         let size = image.size
-        let longEdge = max(size.width, size.height)
-        let scale = min(1.0, maxLongEdge / max(1, longEdge))
-        let outW = max(320, round(size.width * scale))
-        let outH = max(320, round(size.height * scale))
+        let srcW = max(1, size.width)
+        let srcH = max(1, size.height)
+        let srcAr = srcW / srcH
+
+        // When shooting in default 9:16, crop cleanly to exact 9:16 (zero black borders!).
+        // Otherwise preserve full sensor framing so any aspect ratio remains available in Share Studio.
+        let targetAr: CGFloat? = (aspect == "9:16") ? (9.0 / 16.0) : nil
+        let outW: CGFloat
+        let outH: CGFloat
+        if let tAr = targetAr {
+            if tAr >= 1.0 {
+                outW = maxLongEdge
+                outH = round(maxLongEdge / tAr)
+            } else {
+                outH = min(1920, maxLongEdge * 1.12)
+                outW = round(outH * tAr)
+            }
+        } else {
+            let scale = min(1.0, maxLongEdge / max(srcW, srcH))
+            outW = max(320, round(srcW * scale))
+            outH = max(320, round(srcH * scale))
+        }
         let outSize = CGSize(width: outW, height: outH)
 
         let fmt = UIGraphicsImageRendererFormat()
@@ -1334,7 +1398,21 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
                 ctx.cgContext.translateBy(x: outW, y: 0)
                 ctx.cgContext.scaleBy(x: -1, y: 1)
             }
-            image.draw(in: CGRect(origin: .zero, size: outSize))
+            let drawRect: CGRect
+            if let tAr = targetAr {
+                if srcAr > tAr {
+                    let drawH = outH
+                    let drawW = outH * srcAr
+                    drawRect = CGRect(x: (outW - drawW) / 2, y: 0, width: drawW, height: drawH)
+                } else {
+                    let drawW = outW
+                    let drawH = outW / srcAr
+                    drawRect = CGRect(x: 0, y: (outH - drawH) / 2, width: drawW, height: drawH)
+                }
+            } else {
+                drawRect = CGRect(origin: .zero, size: outSize)
+            }
+            image.draw(in: drawRect)
         }
     }
 
@@ -1717,6 +1795,677 @@ private final class FocusReticleView: UIView {
             UIView.animate(withDuration: 0.28, delay: 0.55) {
                 self.alpha = 0
             }
+        }
+    }
+}
+
+// =========================================================================
+// MARK: - Native PhotoKit Recents & Albums Gallery Picker (v2.5)
+// Tile #1 = Retrogram Camera | Full iPhone Photos Albums Switcher
+// =========================================================================
+
+@MainActor
+final class RetrogramGalleryPickerViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+    private struct AlbumEntry {
+        let title: String
+        let collection: PHAssetCollection?
+        let count: Int
+    }
+
+    private struct ExportedMedia: Sendable {
+        let kind: String
+        let mime: String
+        let data: String
+    }
+
+    private final class ResumeOnce: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func tryClaim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if done { return false }
+            done = true
+            return true
+        }
+    }
+
+    private let allowMulti: Bool
+    private let onFinish: ([String: Any]) -> Void
+    private var didFinish = false
+
+    private let imageManager = PHCachingImageManager()
+    private var albums: [AlbumEntry] = []
+    private var activeAlbumIdx = 0
+    private var assets: PHFetchResult<PHAsset>?
+    private var multiSelectMode = false
+    private var selectedIds: [String] = []
+    private var isExporting = false
+
+    private let headerBar = UIView()
+    private let headerGrad = CAGradientLayer()
+    private let cancelBtn = UIButton(type: .system)
+    private let albumBtn = UIButton(type: .system)
+    private let rightBtn = UIButton(type: .system)
+
+    private var collectionView: UICollectionView!
+    private let emptyStack = UIStackView()
+    private let busyOverlay = UIView()
+    private let busySpinner = UIActivityIndicatorView(style: .large)
+    private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+
+    init(allowMulti: Bool, onFinish: @escaping ([String: Any]) -> Void) {
+        self.allowMulti = allowMulti
+        self.onFinish = onFinish
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor(red: 0.08, green: 0.075, blue: 0.07, alpha: 1)
+        setupUI()
+        checkPhotoPermissionAndLoad()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        headerGrad.frame = headerBar.bounds
+    }
+
+    private func setupUI() {
+        // Classic Retrogram leather top bar
+        headerBar.translatesAutoresizingMaskIntoConstraints = false
+        headerGrad.colors = [
+            UIColor(red: 0.34, green: 0.24, blue: 0.17, alpha: 1).cgColor,
+            UIColor(red: 0.23, green: 0.16, blue: 0.12, alpha: 1).cgColor,
+        ]
+        headerBar.layer.addSublayer(headerGrad)
+        view.addSubview(headerBar)
+
+        let headerLine = UIView()
+        headerLine.translatesAutoresizingMaskIntoConstraints = false
+        headerLine.backgroundColor = UIColor(red: 0.12, green: 0.08, blue: 0.05, alpha: 1)
+        headerBar.addSubview(headerLine)
+
+        cancelBtn.translatesAutoresizingMaskIntoConstraints = false
+        cancelBtn.setTitle("Cancel", for: .normal)
+        cancelBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        cancelBtn.setTitleColor(UIColor(red: 1.0, green: 0.96, blue: 0.91, alpha: 1), for: .normal)
+        cancelBtn.addTarget(self, action: #selector(tapCancel), for: .touchUpInside)
+        headerBar.addSubview(cancelBtn)
+
+        albumBtn.translatesAutoresizingMaskIntoConstraints = false
+        albumBtn.setTitle("Recents ▾", for: .normal)
+        albumBtn.titleLabel?.font = .systemFont(ofSize: 16, weight: .bold)
+        albumBtn.setTitleColor(UIColor(red: 1.0, green: 0.98, blue: 0.95, alpha: 1), for: .normal)
+        albumBtn.showsMenuAsPrimaryAction = true
+        headerBar.addSubview(albumBtn)
+
+        rightBtn.translatesAutoresizingMaskIntoConstraints = false
+        rightBtn.titleLabel?.font = .systemFont(ofSize: 14, weight: .bold)
+        rightBtn.setTitleColor(UIColor(red: 1.0, green: 0.97, blue: 0.93, alpha: 1), for: .normal)
+        rightBtn.backgroundColor = UIColor(red: 0.627, green: 0.443, blue: 0.333, alpha: 0.42)
+        rightBtn.layer.cornerRadius = 14
+        rightBtn.layer.borderWidth = 1
+        rightBtn.layer.borderColor = UIColor(red: 0.92, green: 0.78, blue: 0.66, alpha: 0.45).cgColor
+        rightBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
+        rightBtn.addTarget(self, action: #selector(tapRightAction), for: .touchUpInside)
+        rightBtn.isHidden = !allowMulti
+        headerBar.addSubview(rightBtn)
+        syncRightButton()
+
+        // 3-column square photo grid with Tile #1 = Retrogram Camera!
+        let layout = UICollectionViewFlowLayout()
+        layout.minimumInteritemSpacing = 2
+        layout.minimumLineSpacing = 2
+        collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        collectionView.translatesAutoresizingMaskIntoConstraints = false
+        collectionView.backgroundColor = UIColor(red: 0.08, green: 0.075, blue: 0.07, alpha: 1)
+        collectionView.dataSource = self
+        collectionView.delegate = self
+        collectionView.register(GalleryCameraCell.self, forCellWithReuseIdentifier: "cam")
+        collectionView.register(GalleryMediaCell.self, forCellWithReuseIdentifier: "media")
+        view.addSubview(collectionView)
+
+        // Empty / permission state
+        emptyStack.translatesAutoresizingMaskIntoConstraints = false
+        emptyStack.axis = .vertical
+        emptyStack.alignment = .center
+        emptyStack.spacing = 12
+        emptyStack.isHidden = true
+
+        let emptyTitle = UILabel()
+        emptyTitle.text = "Allow Photos Access"
+        emptyTitle.font = .boldSystemFont(ofSize: 18)
+        emptyTitle.textColor = UIColor(red: 1, green: 0.98, blue: 0.95, alpha: 1)
+
+        let emptySub = UILabel()
+        emptySub.text = "Enable Photos access in iPhone Settings to browse Recents & Albums — or tap Camera to shoot a new photo."
+        emptySub.font = .systemFont(ofSize: 14)
+        emptySub.textColor = UIColor(red: 0.78, green: 0.73, blue: 0.68, alpha: 1)
+        emptySub.numberOfLines = 0
+        emptySub.textAlignment = .center
+
+        var sCfg = UIButton.Configuration.filled()
+        sCfg.title = "Open Settings"
+        sCfg.baseBackgroundColor = UIColor(red: 0.627, green: 0.443, blue: 0.333, alpha: 1)
+        sCfg.baseForegroundColor = .white
+        let settingsBtn = UIButton(configuration: sCfg)
+        settingsBtn.addTarget(self, action: #selector(tapOpenSettings), for: .touchUpInside)
+
+        emptyStack.addArrangedSubview(emptyTitle)
+        emptyStack.addArrangedSubview(emptySub)
+        emptyStack.addArrangedSubview(settingsBtn)
+        view.addSubview(emptyStack)
+
+        busyOverlay.translatesAutoresizingMaskIntoConstraints = false
+        busyOverlay.backgroundColor = UIColor(white: 0, alpha: 0.55)
+        busyOverlay.isHidden = true
+        busySpinner.translatesAutoresizingMaskIntoConstraints = false
+        busySpinner.color = UIColor(red: 1, green: 0.97, blue: 0.92, alpha: 1)
+        busyOverlay.addSubview(busySpinner)
+        view.addSubview(busyOverlay)
+
+        NSLayoutConstraint.activate([
+            headerBar.topAnchor.constraint(equalTo: view.topAnchor),
+            headerBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            headerBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            headerBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 48),
+
+            headerLine.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor),
+            headerLine.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor),
+            headerLine.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor),
+            headerLine.heightAnchor.constraint(equalToConstant: 1),
+
+            cancelBtn.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 14),
+            cancelBtn.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor, constant: -10),
+
+            albumBtn.centerXAnchor.constraint(equalTo: headerBar.centerXAnchor),
+            albumBtn.centerYAnchor.constraint(equalTo: cancelBtn.centerYAnchor),
+
+            rightBtn.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -12),
+            rightBtn.centerYAnchor.constraint(equalTo: cancelBtn.centerYAnchor),
+
+            collectionView.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
+            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            emptyStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            emptyStack.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 40),
+            emptyStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
+            emptyStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32),
+
+            busyOverlay.topAnchor.constraint(equalTo: view.topAnchor),
+            busyOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            busyOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            busyOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            busySpinner.centerXAnchor.constraint(equalTo: busyOverlay.centerXAnchor),
+            busySpinner.centerYAnchor.constraint(equalTo: busyOverlay.centerYAnchor),
+        ])
+    }
+
+    private func syncRightButton() {
+        guard allowMulti else { rightBtn.isHidden = true; return }
+        rightBtn.isHidden = false
+        if multiSelectMode {
+            if selectedIds.isEmpty {
+                rightBtn.setTitle("Done", for: .normal)
+                rightBtn.backgroundColor = UIColor(red: 0.627, green: 0.443, blue: 0.333, alpha: 0.42)
+            } else {
+                rightBtn.setTitle("Next (\(selectedIds.count))", for: .normal)
+                rightBtn.backgroundColor = UIColor(red: 0.627, green: 0.443, blue: 0.333, alpha: 1.0)
+            }
+        } else {
+            rightBtn.setTitle("Multiple", for: .normal)
+            rightBtn.backgroundColor = UIColor(red: 0.627, green: 0.443, blue: 0.333, alpha: 0.42)
+        }
+    }
+
+    private func checkPhotoPermissionAndLoad() {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status == .authorized || status == .limited {
+            loadAlbums()
+        } else if status == .notDetermined {
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { [weak self] next in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if next == .authorized || next == .limited { self.loadAlbums() }
+                    else { self.emptyStack.isHidden = false }
+                }
+            }
+        } else {
+            emptyStack.isHidden = false
+        }
+    }
+
+    private func fetchOptions() -> PHFetchOptions {
+        let opts = PHFetchOptions()
+        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        opts.predicate = NSPredicate(format: "mediaType == %d || mediaType == %d", PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+        return opts
+    }
+
+    private func loadAlbums() {
+        emptyStack.isHidden = true
+        var found: [AlbumEntry] = []
+
+        // 1. Recents (all photos & videos)
+        let allAssets = PHAsset.fetchAssets(with: fetchOptions())
+        found.append(AlbumEntry(title: "Recents", collection: nil, count: allAssets.count))
+
+        // 2. Useful Smart Albums (Favorites, Selfies, Screenshots, Videos, Live Photos)
+        let smartTypes: [PHAssetCollectionSubtype] = [
+            .smartAlbumFavorites,
+            .smartAlbumSelfPortraits,
+            .smartAlbumScreenshots,
+            .smartAlbumVideos,
+        ]
+        for sub in smartTypes {
+            let colls = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: sub, options: nil)
+            colls.enumerateObjects { coll, _, _ in
+                let cnt = PHAsset.fetchAssets(in: coll, options: self.fetchOptions()).count
+                if cnt > 0, let name = coll.localizedTitle {
+                    found.append(AlbumEntry(title: name, collection: coll, count: cnt))
+                }
+            }
+        }
+
+        // 3. User-created Albums in the native Photos app
+        let userAlbums = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
+        userAlbums.enumerateObjects { coll, _, _ in
+            let cnt = PHAsset.fetchAssets(in: coll, options: self.fetchOptions()).count
+            if cnt > 0, let name = coll.localizedTitle {
+                found.append(AlbumEntry(title: name, collection: coll, count: cnt))
+            }
+        }
+
+        albums = found
+        activeAlbumIdx = 0
+        rebuildAlbumMenu()
+        selectAlbum(index: 0)
+    }
+
+    private func rebuildAlbumMenu() {
+        let actions = albums.enumerated().map { idx, alb in
+            UIAction(
+                title: "\(alb.title) (\(alb.count))",
+                state: idx == activeAlbumIdx ? .on : .off
+            ) { [weak self] _ in
+                self?.selectAlbum(index: idx)
+            }
+        }
+        albumBtn.menu = UIMenu(title: "Select Album", children: actions)
+        let title = albums.indices.contains(activeAlbumIdx) ? albums[activeAlbumIdx].title : "Recents"
+        albumBtn.setTitle("\(title) ▾", for: .normal)
+    }
+
+    private func selectAlbum(index: Int) {
+        guard albums.indices.contains(index) else { return }
+        activeAlbumIdx = index
+        let alb = albums[index]
+        if let coll = alb.collection {
+            assets = PHAsset.fetchAssets(in: coll, options: fetchOptions())
+        } else {
+            assets = PHAsset.fetchAssets(with: fetchOptions())
+        }
+        rebuildAlbumMenu()
+        collectionView.reloadData()
+        collectionView.setContentOffset(.zero, animated: false)
+    }
+
+    // MARK: - Actions
+
+    @objc private func tapCancel() {
+        lightHaptic.impactOccurred()
+        finish(with: ["kind": "cancel"])
+    }
+
+    @objc private func tapOpenSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+    }
+
+    @objc private func tapRightAction() {
+        lightHaptic.impactOccurred()
+        if !multiSelectMode {
+            multiSelectMode = true
+            selectedIds = []
+            syncRightButton()
+            collectionView.reloadData()
+            return
+        }
+        if selectedIds.isEmpty {
+            multiSelectMode = false
+            syncRightButton()
+            collectionView.reloadData()
+            return
+        }
+        exportSelectedAssets()
+    }
+
+    // MARK: - UICollectionViewDataSource & Delegate
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        return 1 + (assets?.count ?? 0)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        if indexPath.item == 0 {
+            return collectionView.dequeueReusableCell(withReuseIdentifier: "cam", for: indexPath)
+        }
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "media", for: indexPath) as! GalleryMediaCell
+        guard let asset = assets?.object(at: indexPath.item - 1) else { return cell }
+        let assetId = asset.localIdentifier
+        cell.representedId = assetId
+
+        let badgeNum = selectedIds.firstIndex(of: assetId).map { $0 + 1 }
+        cell.configureBadge(number: badgeNum, showEmptyCircle: multiSelectMode && asset.mediaType == .image)
+        cell.configureDuration(asset.mediaType == .video ? asset.duration : nil)
+
+        let scale = UIScreen.main.scale
+        let side = ((collectionView.bounds.width - 4) / 3.0) * scale
+        let opts = PHImageRequestOptions()
+        opts.deliveryMode = .opportunistic
+        opts.resizeMode = .fast
+        opts.isNetworkAccessAllowed = true
+
+        imageManager.requestImage(
+            for: asset,
+            targetSize: CGSize(width: side, height: side),
+            contentMode: .aspectFill,
+            options: opts
+        ) { [weak collectionView] img, _ in
+            Task { @MainActor in
+                guard let cv = collectionView,
+                      let visibleCell = cv.cellForItem(at: indexPath) as? GalleryMediaCell,
+                      visibleCell.representedId == assetId else { return }
+                visibleCell.imageView.image = img
+            }
+        }
+        return cell
+    }
+
+    func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
+        let side = floor((collectionView.bounds.width - 4) / 3.0)
+        return CGSize(width: side, height: side)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard !isExporting else { return }
+        lightHaptic.impactOccurred()
+
+        // Tile #1 = Retrogram Camera!
+        if indexPath.item == 0 {
+            finish(with: ["kind": "camera"])
+            return
+        }
+        guard let asset = assets?.object(at: indexPath.item - 1) else { return }
+
+        if multiSelectMode && asset.mediaType == .image {
+            let id = asset.localIdentifier
+            if let idx = selectedIds.firstIndex(of: id) {
+                selectedIds.remove(at: idx)
+            } else if selectedIds.count < 10 {
+                selectedIds.append(id)
+            }
+            syncRightButton()
+            collectionView.reloadItems(at: collectionView.indexPathsForVisibleItems)
+            return
+        }
+
+        // Single-tap instant pick!
+        exportAssets([asset])
+    }
+
+    private func exportSelectedAssets() {
+        guard let fetch = assets, !selectedIds.isEmpty else { return }
+        var picked: [PHAsset] = []
+        let lookup = PHAsset.fetchAssets(withLocalIdentifiers: selectedIds, options: nil)
+        var map: [String: PHAsset] = [:]
+        lookup.enumerateObjects { a, _, _ in map[a.localIdentifier] = a }
+        for id in selectedIds {
+            if let a = map[id] { picked.append(a) }
+        }
+        if picked.isEmpty, fetch.count > 0 { return }
+        exportAssets(picked)
+    }
+
+    private func exportAssets(_ list: [PHAsset]) {
+        guard !list.isEmpty, !isExporting else { return }
+        isExporting = true
+        busyOverlay.isHidden = false
+        busySpinner.startAnimating()
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            var items: [[String: Any]] = []
+            for asset in list {
+                if asset.mediaType == .video {
+                    if let vidItem = await self.exportVideoAsset(asset) {
+                        items.append(["kind": vidItem.kind, "mime": vidItem.mime, "data": vidItem.data])
+                    }
+                } else {
+                    if let imgItem = await self.exportImageAsset(asset) {
+                        items.append(["kind": imgItem.kind, "mime": imgItem.mime, "data": imgItem.data])
+                    }
+                }
+            }
+            self.busySpinner.stopAnimating()
+            self.busyOverlay.isHidden = true
+            self.isExporting = false
+            if items.isEmpty {
+                self.finish(with: ["kind": "cancel"])
+            } else {
+                self.finish(with: ["kind": "files", "items": items])
+            }
+        }
+    }
+
+    private func exportImageAsset(_ asset: PHAsset) async -> ExportedMedia? {
+        await withCheckedContinuation { cont in
+            let once = ResumeOnce()
+            let opts = PHImageRequestOptions()
+            opts.deliveryMode = .highQualityFormat
+            opts.resizeMode = .exact
+            opts.isNetworkAccessAllowed = true
+            PHImageManager.default().requestImage(
+                for: asset,
+                targetSize: CGSize(width: 1440, height: 1440),
+                contentMode: .aspectFit,
+                options: opts
+            ) { img, info in
+                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                if isDegraded { return }
+                guard once.tryClaim() else { return }
+                guard let img, let jpg = img.jpegData(compressionQuality: 0.86) else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                cont.resume(returning: ExportedMedia(kind: "image", mime: "image/jpeg", data: jpg.base64EncodedString()))
+            }
+        }
+    }
+
+    private func exportVideoAsset(_ asset: PHAsset) async -> ExportedMedia? {
+        await withCheckedContinuation { cont in
+            let once = ResumeOnce()
+            let opts = PHVideoRequestOptions()
+            opts.deliveryMode = .mediumQualityFormat
+            opts.isNetworkAccessAllowed = true
+            PHImageManager.default().requestAVAsset(forVideo: asset, options: opts) { avAsset, _, _ in
+                if let urlAsset = avAsset as? AVURLAsset,
+                   let data = try? Data(contentsOf: urlAsset.url),
+                   data.count > 1024, data.count <= 14_500_000 {
+                    if once.tryClaim() {
+                        cont.resume(returning: ExportedMedia(kind: "video", mime: "video/mp4", data: data.base64EncodedString()))
+                    }
+                    return
+                }
+                guard let avAsset,
+                      let export = AVAssetExportSession(asset: avAsset, presetName: AVAssetExportPresetMediumQuality) else {
+                    if once.tryClaim() { cont.resume(returning: nil) }
+                    return
+                }
+                let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("rg-gal-\(UUID().uuidString).mp4")
+                try? FileManager.default.removeItem(at: outURL)
+                export.outputURL = outURL
+                export.outputFileType = .mp4
+                export.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: 15.0, preferredTimescale: 600))
+                export.exportAsynchronously {
+                    let bytes = try? Data(contentsOf: outURL)
+                    try? FileManager.default.removeItem(at: outURL)
+                    guard once.tryClaim() else { return }
+                    if let bytes, bytes.count > 1024 {
+                        cont.resume(returning: ExportedMedia(kind: "video", mime: "video/mp4", data: bytes.base64EncodedString()))
+                    } else {
+                        cont.resume(returning: nil)
+                    }
+                }
+            }
+        }
+    }
+
+    private func finish(with payload: [String: Any]) {
+        guard !didFinish else { return }
+        didFinish = true
+        dismiss(animated: true) { [onFinish] in
+            onFinish(payload)
+        }
+    }
+}
+
+private final class GalleryCameraCell: UICollectionViewCell {
+    private let grad = CAGradientLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        contentView.clipsToBounds = true
+        grad.colors = [
+            UIColor(red: 0.78, green: 0.59, blue: 0.45, alpha: 1).cgColor,
+            UIColor(red: 0.56, green: 0.38, blue: 0.27, alpha: 1).cgColor,
+            UIColor(red: 0.38, green: 0.24, blue: 0.16, alpha: 1).cgColor,
+        ]
+        contentView.layer.insertSublayer(grad, at: 0)
+
+        let stack = UIStackView()
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 5
+
+        let ico = UIImageView(image: UIImage(systemName: "camera.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)))
+        ico.tintColor = UIColor(red: 1.0, green: 0.98, blue: 0.95, alpha: 1)
+
+        let lbl = UILabel()
+        lbl.text = "Camera"
+        lbl.font = .systemFont(ofSize: 12, weight: .bold)
+        lbl.textColor = UIColor(red: 1.0, green: 0.98, blue: 0.95, alpha: 1)
+
+        stack.addArrangedSubview(ico)
+        stack.addArrangedSubview(lbl)
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        grad.frame = contentView.bounds
+    }
+}
+
+private final class GalleryMediaCell: UICollectionViewCell {
+    var representedId: String = ""
+    let imageView = UIImageView()
+    private let durLabel = UILabel()
+    private let badgeLabel = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        contentView.backgroundColor = UIColor(red: 0.14, green: 0.13, blue: 0.12, alpha: 1)
+        contentView.clipsToBounds = true
+
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        imageView.contentMode = .scaleAspectFill
+        imageView.clipsToBounds = true
+        contentView.addSubview(imageView)
+
+        durLabel.translatesAutoresizingMaskIntoConstraints = false
+        durLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .bold)
+        durLabel.textColor = .white
+        durLabel.backgroundColor = UIColor(white: 0, alpha: 0.62)
+        durLabel.layer.cornerRadius = 4
+        durLabel.clipsToBounds = true
+        durLabel.textAlignment = .center
+        durLabel.isHidden = true
+        contentView.addSubview(durLabel)
+
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeLabel.font = .systemFont(ofSize: 12, weight: .bold)
+        badgeLabel.textAlignment = .center
+        badgeLabel.layer.cornerRadius = 12
+        badgeLabel.layer.borderWidth = 1.5
+        badgeLabel.clipsToBounds = true
+        badgeLabel.isHidden = true
+        contentView.addSubview(badgeLabel)
+
+        NSLayoutConstraint.activate([
+            imageView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            imageView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            imageView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+
+            durLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -5),
+            durLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5),
+            durLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
+            durLabel.heightAnchor.constraint(equalToConstant: 18),
+
+            badgeLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
+            badgeLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -6),
+            badgeLabel.widthAnchor.constraint(equalToConstant: 24),
+            badgeLabel.heightAnchor.constraint(equalToConstant: 24),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        imageView.image = nil
+        representedId = ""
+        durLabel.isHidden = true
+        badgeLabel.isHidden = true
+    }
+
+    func configureDuration(_ sec: TimeInterval?) {
+        guard let sec else { durLabel.isHidden = true; return }
+        let total = max(1, Int(round(sec)))
+        durLabel.text = String(format: " %d:%02d ", total / 60, total % 60)
+        durLabel.isHidden = false
+    }
+
+    func configureBadge(number: Int?, showEmptyCircle: Bool) {
+        if let n = number {
+            badgeLabel.isHidden = false
+            badgeLabel.text = "\(n)"
+            badgeLabel.textColor = .white
+            badgeLabel.backgroundColor = UIColor(red: 0.627, green: 0.443, blue: 0.333, alpha: 1)
+            badgeLabel.layer.borderColor = UIColor.white.cgColor
+        } else if showEmptyCircle {
+            badgeLabel.isHidden = false
+            badgeLabel.text = ""
+            badgeLabel.backgroundColor = UIColor(white: 0, alpha: 0.3)
+            badgeLabel.layer.borderColor = UIColor(white: 1, alpha: 0.8).cgColor
+        } else {
+            badgeLabel.isHidden = true
         }
     }
 }
