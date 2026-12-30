@@ -1,4 +1,4 @@
-// Retrogram for iPhone (v2.5): native Swift shell loading https://retrogramapp.github.io/
+// Retrogram for iPhone (v2.6): native Swift shell loading https://retrogramapp.github.io/
 // Native iPhone 18 Pro / 16 Pro Max enhancements:
 //  - True native AVFoundation 2011 iOS 5 Retrogram Camera:
 //      * Full-bleed 9:16 default viewfinder with ZERO black borders (toggles 9:16 / 4:5 / 1:1)
@@ -429,6 +429,8 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
     private let flashBurstView = UIView()
 
     private let topBar = UIView()
+    private let topCapsule = UIView()
+    private let topCapsuleGrad = CAGradientLayer()
     private let flashBtn = GlossyPillButton(title: "Auto", symbol: "bolt.fill")
     private let gridBtn = GlossyPillButton(title: nil, symbol: "grid")
     private let arBtn = GlossyPillButton(title: "9:16", symbol: nil)
@@ -456,10 +458,12 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
     private let shutterWell = UIView()
     private let shutterBtn = UIButton(type: .custom)
     private let shutterGrad = CAGradientLayer()
+    private let shutterGloss = CAGradientLayer()
     private let shutterIcon = UIImageView()
     private let recDotInner = UIView()
 
-    // Always-visible flanking Photo & Video buttons + recessed 2011 track
+    // Always-visible flanking Photo & Video buttons + recessed 2011 track inside tactile housing
+    private let modeHousing = UIView()
     private let modeContainer = UIStackView()
     private let modePhotoBtn = UIButton(type: .system)
     private let modeVideoBtn = UIButton(type: .system)
@@ -494,7 +498,9 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         super.viewDidLayoutSubviews()
         previewLayer.frame = previewContainer.bounds
         deckGradient.frame = deck.bounds
+        topCapsuleGrad.frame = topCapsule.bounds
         shutterGrad.frame = shutterBtn.bounds
+        shutterGloss.frame = CGRect(x: 1, y: 1, width: max(0, shutterBtn.bounds.width - 2), height: max(0, shutterBtn.bounds.height * 0.46))
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -605,9 +611,30 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         let pinchZoom = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
         previewContainer.addGestureRecognizer(pinchZoom)
 
-        // 2. Top floating pill bar (floats transparently over full-bleed 9:16 viewfinder!)
+        // 2. Balanced 3-part 2011 Smoked-Espresso Top HUD: [× Close]  [⚡ Auto | ⊞ | 9:16]  [⇄ Flip]
         topBar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(topBar)
+
+        closeBtn.layer.cornerRadius = 10
+        flipBtn.layer.cornerRadius = 10
+        closeBtn.addTarget(self, action: #selector(tapClose), for: .touchUpInside)
+        flipBtn.addTarget(self, action: #selector(tapFlip), for: .touchUpInside)
+        topBar.addSubview(closeBtn)
+        topBar.addSubview(flipBtn)
+
+        topCapsule.translatesAutoresizingMaskIntoConstraints = false
+        topCapsule.layer.cornerRadius = 10
+        topCapsule.clipsToBounds = true
+        topCapsule.layer.borderWidth = 1
+        topCapsule.layer.borderColor = UIColor(red: 0.95, green: 0.85, blue: 0.75, alpha: 0.34).cgColor
+        topCapsuleGrad.colors = [
+            UIColor(red: 0.42, green: 0.32, blue: 0.24, alpha: 0.82).cgColor,
+            UIColor(red: 0.20, green: 0.14, blue: 0.10, alpha: 0.88).cgColor,
+            UIColor(red: 0.12, green: 0.08, blue: 0.06, alpha: 0.92).cgColor,
+        ]
+        topCapsuleGrad.locations = [0.0, 0.5, 1.0]
+        topCapsule.layer.insertSublayer(topCapsuleGrad, at: 0)
+        topBar.addSubview(topCapsule)
 
         flashBtn.addTarget(self, action: #selector(tapFlash), for: .touchUpInside)
         gridBtn.isActive = true
@@ -615,26 +642,21 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         arBtn.setLabel(frameAspect, symbol: nil)
         arBtn.isActive = frameAspect != "9:16"
         arBtn.addTarget(self, action: #selector(tapAspect), for: .touchUpInside)
-        flipBtn.addTarget(self, action: #selector(tapFlip), for: .touchUpInside)
-        closeBtn.addTarget(self, action: #selector(tapClose), for: .touchUpInside)
 
-        let leftStack = UIStackView(arrangedSubviews: [flashBtn, gridBtn, arBtn])
-        leftStack.spacing = 7
-        leftStack.translatesAutoresizingMaskIntoConstraints = false
-
-        let rightStack = UIStackView(arrangedSubviews: [flipBtn, closeBtn])
-        rightStack.spacing = 7
-        rightStack.translatesAutoresizingMaskIntoConstraints = false
-
-        topBar.addSubview(leftStack)
-        topBar.addSubview(rightStack)
+        for b in [flashBtn, gridBtn, arBtn] {
+            b.layer.cornerRadius = 7
+        }
+        let centerStack = UIStackView(arrangedSubviews: [flashBtn, gridBtn, arBtn])
+        centerStack.spacing = 4
+        centerStack.translatesAutoresizingMaskIntoConstraints = false
+        topCapsule.addSubview(centerStack)
 
         // 3. Recording timer pill
         recPill.translatesAutoresizingMaskIntoConstraints = false
-        recPill.backgroundColor = UIColor(red: 0.09, green: 0.055, blue: 0.043, alpha: 0.88)
+        recPill.backgroundColor = UIColor(red: 0.16, green: 0.10, blue: 0.07, alpha: 0.92)
         recPill.layer.cornerRadius = 14
         recPill.layer.borderWidth = 1
-        recPill.layer.borderColor = UIColor(white: 1, alpha: 0.18).cgColor
+        recPill.layer.borderColor = UIColor(red: 0.95, green: 0.85, blue: 0.75, alpha: 0.32).cgColor
         recPill.isHidden = true
 
         recDot.translatesAutoresizingMaskIntoConstraints = false
@@ -650,13 +672,13 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         recPill.addSubview(recLabel)
         view.addSubview(recPill)
 
-        // 4. Bottom 2011 iOS 5 Brushed Dark-Espresso Deck (aligned cleanly to match web tabbar!)
+        // 4. Bottom 2011 iOS 5 Brushed Dark-Espresso Deck (comfortable, balanced 68pt height!)
         deck.translatesAutoresizingMaskIntoConstraints = false
         deckGradient.colors = [
-            UIColor(red: 0.34, green: 0.26, blue: 0.20, alpha: 1).cgColor,
-            UIColor(red: 0.22, green: 0.16, blue: 0.12, alpha: 1).cgColor,
-            UIColor(red: 0.14, green: 0.10, blue: 0.08, alpha: 1).cgColor,
-            UIColor(red: 0.08, green: 0.06, blue: 0.045, alpha: 1).cgColor,
+            UIColor(red: 0.34, green: 0.255, blue: 0.20, alpha: 1).cgColor,
+            UIColor(red: 0.23, green: 0.165, blue: 0.12, alpha: 1).cgColor,
+            UIColor(red: 0.145, green: 0.10, blue: 0.075, alpha: 1).cgColor,
+            UIColor(red: 0.08, green: 0.055, blue: 0.04, alpha: 1).cgColor,
         ]
         deckGradient.locations = [0.0, 0.12, 0.52, 1.0]
         deck.layer.addSublayer(deckGradient)
@@ -664,7 +686,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
 
         let deckTopLine = UIView()
         deckTopLine.translatesAutoresizingMaskIntoConstraints = false
-        deckTopLine.backgroundColor = UIColor(red: 0.88, green: 0.76, blue: 0.64, alpha: 0.36)
+        deckTopLine.backgroundColor = UIColor(red: 0.92, green: 0.81, blue: 0.70, alpha: 0.38)
         deck.addSubview(deckTopLine)
 
         recProgressTrack.translatesAutoresizingMaskIntoConstraints = false
@@ -675,50 +697,57 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         recProgressTrack.addSubview(recProgressFill)
         deck.addSubview(recProgressTrack)
 
-        // Left: Photo Library framed instant-print button showing REAL latest Camera Roll photo!
+        // Left: Classic Analog Polaroid-Framed Latest Photo Button!
         libBtn.translatesAutoresizingMaskIntoConstraints = false
-        libBtn.backgroundColor = UIColor(red: 0.24, green: 0.18, blue: 0.14, alpha: 1)
-        libBtn.layer.cornerRadius = 10
+        libBtn.backgroundColor = UIColor(red: 0.97, green: 0.94, blue: 0.89, alpha: 1) // warm ivory instant-print frame
+        libBtn.layer.cornerRadius = 7
         libBtn.clipsToBounds = true
-        libBtn.layer.borderWidth = 1.6
-        libBtn.layer.borderColor = UIColor(red: 0.94, green: 0.85, blue: 0.76, alpha: 0.55).cgColor
+        libBtn.layer.borderWidth = 1
+        libBtn.layer.borderColor = UIColor(red: 0.12, green: 0.08, blue: 0.05, alpha: 0.85).cgColor
         libBtn.addTarget(self, action: #selector(tapLibrary), for: .touchUpInside)
         deck.addSubview(libBtn)
 
         libThumbView.translatesAutoresizingMaskIntoConstraints = false
         libThumbView.contentMode = .scaleAspectFill
         libThumbView.clipsToBounds = true
-        libThumbView.layer.cornerRadius = 7.5
+        libThumbView.layer.cornerRadius = 3
         libThumbView.isUserInteractionEnabled = false
         libThumbView.isHidden = true
         libBtn.addSubview(libThumbView)
 
         libFallbackIcon.translatesAutoresizingMaskIntoConstraints = false
         libFallbackIcon.image = UIImage(systemName: "photo.on.rectangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold))
-        libFallbackIcon.tintColor = UIColor(red: 0.95, green: 0.91, blue: 0.85, alpha: 1)
+        libFallbackIcon.tintColor = UIColor(red: 0.32, green: 0.22, blue: 0.15, alpha: 1)
         libFallbackIcon.isUserInteractionEnabled = false
         libBtn.addSubview(libFallbackIcon)
 
-        // Center: 1:1-ish Raised Caramel-Leather Shutter Button matching the bottom tabbar camera button identically!
+        // Center: Recessed Chrome Shutter Well holding Retrogram's 1:1-ish Glossy Caramel-Leather Camera Button!
         shutterWell.translatesAutoresizingMaskIntoConstraints = false
-        shutterWell.backgroundColor = UIColor(red: 0.06, green: 0.045, blue: 0.035, alpha: 1)
-        shutterWell.layer.cornerRadius = 14
+        shutterWell.backgroundColor = UIColor(red: 0.06, green: 0.04, blue: 0.03, alpha: 1)
+        shutterWell.layer.cornerRadius = 15
         shutterWell.layer.borderWidth = 1
-        shutterWell.layer.borderColor = UIColor(red: 1.0, green: 0.94, blue: 0.88, alpha: 0.18).cgColor
+        shutterWell.layer.borderColor = UIColor(red: 0.95, green: 0.85, blue: 0.75, alpha: 0.22).cgColor
         deck.addSubview(shutterWell)
 
         shutterBtn.translatesAutoresizingMaskIntoConstraints = false
         shutterBtn.layer.cornerRadius = 11
         shutterBtn.clipsToBounds = true
         shutterBtn.layer.borderWidth = 1
-        shutterBtn.layer.borderColor = UIColor(red: 0.19, green: 0.11, blue: 0.06, alpha: 1).cgColor
+        shutterBtn.layer.borderColor = UIColor(red: 0.24, green: 0.14, blue: 0.08, alpha: 1).cgColor
         shutterGrad.colors = [
-            UIColor(red: 0.816, green: 0.639, blue: 0.494, alpha: 1).cgColor, // #d0a37e --cam-hi
+            UIColor(red: 0.835, green: 0.67, blue: 0.54, alpha: 1).cgColor,  // #d5ab8a --cam-hi
             UIColor(red: 0.627, green: 0.443, blue: 0.333, alpha: 1).cgColor, // #a07155 --cam
             UIColor(red: 0.431, green: 0.278, blue: 0.188, alpha: 1).cgColor, // #6e4730 --cam-lo
         ]
         shutterGrad.locations = [0.0, 0.5, 1.0]
         shutterBtn.layer.insertSublayer(shutterGrad, at: 0)
+
+        shutterGloss.colors = [
+            UIColor(red: 1, green: 0.98, blue: 0.95, alpha: 0.34).cgColor,
+            UIColor(red: 1, green: 0.98, blue: 0.95, alpha: 0.04).cgColor,
+        ]
+        shutterGloss.cornerRadius = 9
+        shutterBtn.layer.insertSublayer(shutterGloss, at: 1)
         shutterBtn.addTarget(self, action: #selector(tapShutter), for: .touchUpInside)
         shutterWell.addSubview(shutterBtn)
 
@@ -737,15 +766,22 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         recDotInner.isHidden = true
         shutterBtn.addSubview(recDotInner)
 
-        // Right: Always-visible Photo [📷] — [●  ] — [🎥] Video 2011 Switch (neither icon ever disappears!)
+        // Right: Tactile 2011 Recessed Housing for Photo [📷] — [●  ] — [🎥] Video Switch!
+        modeHousing.translatesAutoresizingMaskIntoConstraints = false
+        modeHousing.backgroundColor = UIColor(red: 0.08, green: 0.055, blue: 0.04, alpha: 0.82)
+        modeHousing.layer.cornerRadius = 16
+        modeHousing.layer.borderWidth = 1
+        modeHousing.layer.borderColor = UIColor(red: 0.95, green: 0.85, blue: 0.75, alpha: 0.18).cgColor
+        modeHousing.isHidden = !allowVideo
+        deck.addSubview(modeHousing)
+
         modeContainer.translatesAutoresizingMaskIntoConstraints = false
         modeContainer.axis = .horizontal
         modeContainer.alignment = .center
-        modeContainer.spacing = 6
-        modeContainer.isHidden = !allowVideo
-        deck.addSubview(modeContainer)
+        modeContainer.spacing = 5
+        modeHousing.addSubview(modeContainer)
 
-        let iconCfg = UIImage.SymbolConfiguration(pointSize: 13.5, weight: .bold)
+        let iconCfg = UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)
         modePhotoBtn.translatesAutoresizingMaskIntoConstraints = false
         modePhotoBtn.setImage(UIImage(systemName: "camera.fill", withConfiguration: iconCfg), for: .normal)
         modePhotoBtn.addTarget(self, action: #selector(tapModePhoto), for: .touchUpInside)
@@ -756,14 +792,14 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
 
         modeTrack.translatesAutoresizingMaskIntoConstraints = false
         modeTrack.backgroundColor = UIColor(red: 0.07, green: 0.05, blue: 0.038, alpha: 1)
-        modeTrack.layer.cornerRadius = 12
+        modeTrack.layer.cornerRadius = 11
         modeTrack.layer.borderWidth = 1
-        modeTrack.layer.borderColor = UIColor(red: 1.0, green: 0.94, blue: 0.88, alpha: 0.22).cgColor
+        modeTrack.layer.borderColor = UIColor(red: 1.0, green: 0.94, blue: 0.88, alpha: 0.24).cgColor
         modeTrack.addTarget(self, action: #selector(tapModeToggle), for: .touchUpInside)
 
         modeThumb.translatesAutoresizingMaskIntoConstraints = false
         modeThumb.backgroundColor = UIColor(red: 0.93, green: 0.88, blue: 0.82, alpha: 1)
-        modeThumb.layer.cornerRadius = 9
+        modeThumb.layer.cornerRadius = 8
         modeThumb.layer.borderWidth = 1
         modeThumb.layer.borderColor = UIColor(red: 0.12, green: 0.08, blue: 0.06, alpha: 1).cgColor
         modeThumb.isUserInteractionEnabled = false
@@ -797,14 +833,22 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
 
         NSLayoutConstraint.activate([
             topBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
-            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
-            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
-            topBar.heightAnchor.constraint(equalToConstant: 36),
+            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            topBar.heightAnchor.constraint(equalToConstant: 38),
 
-            leftStack.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
-            leftStack.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            rightStack.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
-            rightStack.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            closeBtn.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
+            closeBtn.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            flipBtn.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
+            flipBtn.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+
+            topCapsule.centerXAnchor.constraint(equalTo: topBar.centerXAnchor),
+            topCapsule.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            topCapsule.heightAnchor.constraint(equalToConstant: 36),
+            centerStack.topAnchor.constraint(equalTo: topCapsule.topAnchor, constant: 2),
+            centerStack.bottomAnchor.constraint(equalTo: topCapsule.bottomAnchor, constant: -2),
+            centerStack.leadingAnchor.constraint(equalTo: topCapsule.leadingAnchor, constant: 3),
+            centerStack.trailingAnchor.constraint(equalTo: topCapsule.trailingAnchor, constant: -3),
 
             recPill.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 8),
             recPill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
@@ -842,7 +886,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
             deck.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             deck.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             deck.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            deck.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -54),
+            deck.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -68),
 
             deckTopLine.topAnchor.constraint(equalTo: deck.topAnchor),
             deckTopLine.leadingAnchor.constraint(equalTo: deck.leadingAnchor),
@@ -859,7 +903,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
             progW,
 
             shutterWell.centerXAnchor.constraint(equalTo: deck.centerXAnchor),
-            shutterWell.topAnchor.constraint(equalTo: deck.topAnchor, constant: 1),
+            shutterWell.topAnchor.constraint(equalTo: deck.topAnchor, constant: 8),
             shutterWell.widthAnchor.constraint(equalToConstant: 56),
             shutterWell.heightAnchor.constraint(equalToConstant: 52),
 
@@ -878,32 +922,36 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
 
             libBtn.leadingAnchor.constraint(equalTo: deck.leadingAnchor, constant: 18),
             libBtn.centerYAnchor.constraint(equalTo: shutterWell.centerYAnchor),
-            libBtn.widthAnchor.constraint(equalToConstant: 42),
-            libBtn.heightAnchor.constraint(equalToConstant: 42),
+            libBtn.widthAnchor.constraint(equalToConstant: 46),
+            libBtn.heightAnchor.constraint(equalToConstant: 46),
 
-            libThumbView.topAnchor.constraint(equalTo: libBtn.topAnchor, constant: 2),
-            libThumbView.bottomAnchor.constraint(equalTo: libBtn.bottomAnchor, constant: -2),
-            libThumbView.leadingAnchor.constraint(equalTo: libBtn.leadingAnchor, constant: 2),
-            libThumbView.trailingAnchor.constraint(equalTo: libBtn.trailingAnchor, constant: -2),
+            libThumbView.topAnchor.constraint(equalTo: libBtn.topAnchor, constant: 3),
+            libThumbView.bottomAnchor.constraint(equalTo: libBtn.bottomAnchor, constant: -5),
+            libThumbView.leadingAnchor.constraint(equalTo: libBtn.leadingAnchor, constant: 3),
+            libThumbView.trailingAnchor.constraint(equalTo: libBtn.trailingAnchor, constant: -3),
 
             libFallbackIcon.centerXAnchor.constraint(equalTo: libBtn.centerXAnchor),
             libFallbackIcon.centerYAnchor.constraint(equalTo: libBtn.centerYAnchor),
 
-            modeContainer.trailingAnchor.constraint(equalTo: deck.trailingAnchor, constant: -14),
-            modeContainer.centerYAnchor.constraint(equalTo: shutterWell.centerYAnchor),
+            modeHousing.trailingAnchor.constraint(equalTo: deck.trailingAnchor, constant: -14),
+            modeHousing.centerYAnchor.constraint(equalTo: shutterWell.centerYAnchor),
+            modeContainer.topAnchor.constraint(equalTo: modeHousing.topAnchor, constant: 4),
+            modeContainer.bottomAnchor.constraint(equalTo: modeHousing.bottomAnchor, constant: -4),
+            modeContainer.leadingAnchor.constraint(equalTo: modeHousing.leadingAnchor, constant: 6),
+            modeContainer.trailingAnchor.constraint(equalTo: modeHousing.trailingAnchor, constant: -6),
 
-            modePhotoBtn.widthAnchor.constraint(equalToConstant: 24),
-            modePhotoBtn.heightAnchor.constraint(equalToConstant: 28),
-            modeVideoBtn.widthAnchor.constraint(equalToConstant: 24),
-            modeVideoBtn.heightAnchor.constraint(equalToConstant: 28),
+            modePhotoBtn.widthAnchor.constraint(equalToConstant: 20),
+            modePhotoBtn.heightAnchor.constraint(equalToConstant: 24),
+            modeVideoBtn.widthAnchor.constraint(equalToConstant: 20),
+            modeVideoBtn.heightAnchor.constraint(equalToConstant: 24),
 
-            modeTrack.widthAnchor.constraint(equalToConstant: 44),
-            modeTrack.heightAnchor.constraint(equalToConstant: 24),
+            modeTrack.widthAnchor.constraint(equalToConstant: 40),
+            modeTrack.heightAnchor.constraint(equalToConstant: 22),
 
             thumbLeft,
             modeThumb.centerYAnchor.constraint(equalTo: modeTrack.centerYAnchor),
-            modeThumb.widthAnchor.constraint(equalToConstant: 18),
-            modeThumb.heightAnchor.constraint(equalToConstant: 18),
+            modeThumb.widthAnchor.constraint(equalToConstant: 16),
+            modeThumb.heightAnchor.constraint(equalToConstant: 16),
 
             flashBurstView.topAnchor.constraint(equalTo: view.topAnchor),
             flashBurstView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -1276,7 +1324,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
     }
 
     private func syncModeSwitchAppearance(animated: Bool) {
-        modeThumbLeft?.constant = isVideoMode ? 23 : 3
+        modeThumbLeft?.constant = isVideoMode ? 21 : 3
         shutterIcon.isHidden = isVideoMode
         recDotInner.isHidden = !isVideoMode
         let activeTint = UIColor(red: 1.0, green: 0.96, blue: 0.90, alpha: 1.0)
@@ -1866,7 +1914,11 @@ final class RetrogramGalleryPickerViewController: UIViewController, UICollection
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.08, green: 0.075, blue: 0.07, alpha: 1)
+        view.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.078, green: 0.078, blue: 0.082, alpha: 1) // #141415 charcoal
+                : UIColor(red: 0.925, green: 0.894, blue: 0.847, alpha: 1) // #ece4d8 cream linen
+        }
         setupUI()
         checkPhotoPermissionAndLoad()
     }
@@ -1874,57 +1926,81 @@ final class RetrogramGalleryPickerViewController: UIViewController, UICollection
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         headerGrad.frame = headerBar.bounds
+        applyThemeGradients()
+    }
+
+    private func applyThemeGradients() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        if dark {
+            headerGrad.colors = [
+                UIColor(red: 0.30, green: 0.215, blue: 0.16, alpha: 1).cgColor,
+                UIColor(red: 0.231, green: 0.165, blue: 0.122, alpha: 1).cgColor, // #3b2a1f
+                UIColor(red: 0.155, green: 0.105, blue: 0.075, alpha: 1).cgColor,
+            ]
+        } else {
+            headerGrad.colors = [
+                UIColor(red: 0.71, green: 0.515, blue: 0.39, alpha: 1).cgColor,
+                UIColor(red: 0.627, green: 0.443, blue: 0.333, alpha: 1).cgColor, // #a07155
+                UIColor(red: 0.49, green: 0.325, blue: 0.225, alpha: 1).cgColor,
+            ]
+        }
+        headerGrad.locations = [0.0, 0.5, 1.0]
+    }
+
+    private func styleLeatherButton(_ btn: UIButton) {
+        btn.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
+        btn.setTitleColor(UIColor(red: 1.0, green: 0.98, blue: 0.95, alpha: 1), for: .normal)
+        btn.backgroundColor = UIColor(white: 0, alpha: 0.22)
+        btn.layer.cornerRadius = 7
+        btn.layer.borderWidth = 1
+        btn.layer.borderColor = UIColor(red: 0.18, green: 0.11, blue: 0.06, alpha: 0.68).cgColor
+        btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 11, bottom: 6, right: 11)
+        btn.titleLabel?.layer.shadowColor = UIColor.black.cgColor
+        btn.titleLabel?.layer.shadowOffset = CGSize(width: 0, height: -1)
+        btn.titleLabel?.layer.shadowOpacity = 0.55
+        btn.titleLabel?.layer.shadowRadius = 0
     }
 
     private func setupUI() {
-        // Classic Retrogram leather top bar
+        // Classic Retrogram caramel / espresso leather top bar (adaptive Light/Dark!)
         headerBar.translatesAutoresizingMaskIntoConstraints = false
-        headerGrad.colors = [
-            UIColor(red: 0.34, green: 0.24, blue: 0.17, alpha: 1).cgColor,
-            UIColor(red: 0.23, green: 0.16, blue: 0.12, alpha: 1).cgColor,
-        ]
         headerBar.layer.addSublayer(headerGrad)
+        applyThemeGradients()
         view.addSubview(headerBar)
 
         let headerLine = UIView()
         headerLine.translatesAutoresizingMaskIntoConstraints = false
-        headerLine.backgroundColor = UIColor(red: 0.12, green: 0.08, blue: 0.05, alpha: 1)
+        headerLine.backgroundColor = UIColor(red: 0.14, green: 0.09, blue: 0.05, alpha: 0.9)
         headerBar.addSubview(headerLine)
 
         cancelBtn.translatesAutoresizingMaskIntoConstraints = false
         cancelBtn.setTitle("Cancel", for: .normal)
-        cancelBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
-        cancelBtn.setTitleColor(UIColor(red: 1.0, green: 0.96, blue: 0.91, alpha: 1), for: .normal)
+        styleLeatherButton(cancelBtn)
         cancelBtn.addTarget(self, action: #selector(tapCancel), for: .touchUpInside)
         headerBar.addSubview(cancelBtn)
 
         albumBtn.translatesAutoresizingMaskIntoConstraints = false
         albumBtn.setTitle("Recents ▾", for: .normal)
-        albumBtn.titleLabel?.font = .systemFont(ofSize: 16, weight: .bold)
-        albumBtn.setTitleColor(UIColor(red: 1.0, green: 0.98, blue: 0.95, alpha: 1), for: .normal)
+        styleLeatherButton(albumBtn)
+        albumBtn.titleLabel?.font = .systemFont(ofSize: 14.5, weight: .bold)
         albumBtn.showsMenuAsPrimaryAction = true
         headerBar.addSubview(albumBtn)
 
         rightBtn.translatesAutoresizingMaskIntoConstraints = false
-        rightBtn.titleLabel?.font = .systemFont(ofSize: 14, weight: .bold)
-        rightBtn.setTitleColor(UIColor(red: 1.0, green: 0.97, blue: 0.93, alpha: 1), for: .normal)
-        rightBtn.backgroundColor = UIColor(red: 0.627, green: 0.443, blue: 0.333, alpha: 0.42)
-        rightBtn.layer.cornerRadius = 14
-        rightBtn.layer.borderWidth = 1
-        rightBtn.layer.borderColor = UIColor(red: 0.92, green: 0.78, blue: 0.66, alpha: 0.45).cgColor
-        rightBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
+        styleLeatherButton(rightBtn)
         rightBtn.addTarget(self, action: #selector(tapRightAction), for: .touchUpInside)
         rightBtn.isHidden = !allowMulti
         headerBar.addSubview(rightBtn)
         syncRightButton()
 
-        // 3-column square photo grid with Tile #1 = Retrogram Camera!
+        // 3-column instant-print square photo grid with Tile #1 = Retrogram Camera!
         let layout = UICollectionViewFlowLayout()
-        layout.minimumInteritemSpacing = 2
-        layout.minimumLineSpacing = 2
+        layout.minimumInteritemSpacing = 5
+        layout.minimumLineSpacing = 5
+        layout.sectionInset = UIEdgeInsets(top: 6, left: 6, bottom: 16, right: 6)
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collectionView.translatesAutoresizingMaskIntoConstraints = false
-        collectionView.backgroundColor = UIColor(red: 0.08, green: 0.075, blue: 0.07, alpha: 1)
+        collectionView.backgroundColor = .clear
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.register(GalleryCameraCell.self, forCellWithReuseIdentifier: "cam")
@@ -2190,7 +2266,7 @@ final class RetrogramGalleryPickerViewController: UIViewController, UICollection
     }
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
-        let side = floor((collectionView.bounds.width - 4) / 3.0)
+        let side = floor((collectionView.bounds.width - 22) / 3.0)
         return CGSize(width: side, height: side)
     }
 
@@ -2340,16 +2416,28 @@ final class RetrogramGalleryPickerViewController: UIViewController, UICollection
 
 private final class GalleryCameraCell: UICollectionViewCell {
     private let grad = CAGradientLayer()
+    private let gloss = CAGradientLayer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         contentView.clipsToBounds = true
+        contentView.layer.cornerRadius = 6
+        contentView.layer.borderWidth = 1
+        contentView.layer.borderColor = UIColor(red: 0.34, green: 0.21, blue: 0.13, alpha: 1).cgColor
+
         grad.colors = [
-            UIColor(red: 0.78, green: 0.59, blue: 0.45, alpha: 1).cgColor,
-            UIColor(red: 0.56, green: 0.38, blue: 0.27, alpha: 1).cgColor,
-            UIColor(red: 0.38, green: 0.24, blue: 0.16, alpha: 1).cgColor,
+            UIColor(red: 0.835, green: 0.67, blue: 0.54, alpha: 1).cgColor,
+            UIColor(red: 0.627, green: 0.443, blue: 0.333, alpha: 1).cgColor,
+            UIColor(red: 0.431, green: 0.278, blue: 0.188, alpha: 1).cgColor,
         ]
+        grad.locations = [0.0, 0.52, 1.0]
         contentView.layer.insertSublayer(grad, at: 0)
+
+        gloss.colors = [
+            UIColor(red: 1, green: 0.98, blue: 0.95, alpha: 0.32).cgColor,
+            UIColor(red: 1, green: 0.98, blue: 0.95, alpha: 0.03).cgColor,
+        ]
+        contentView.layer.insertSublayer(gloss, at: 1)
 
         let stack = UIStackView()
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -2379,6 +2467,7 @@ private final class GalleryCameraCell: UICollectionViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         grad.frame = contentView.bounds
+        gloss.frame = CGRect(x: 1, y: 1, width: max(0, contentView.bounds.width - 2), height: max(0, contentView.bounds.height * 0.45))
     }
 }
 
@@ -2390,18 +2479,30 @@ private final class GalleryMediaCell: UICollectionViewCell {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        contentView.backgroundColor = UIColor(red: 0.14, green: 0.13, blue: 0.12, alpha: 1)
+        contentView.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.16, green: 0.145, blue: 0.135, alpha: 1)
+                : UIColor(red: 0.98, green: 0.965, blue: 0.94, alpha: 1)
+        }
+        contentView.layer.cornerRadius = 5
+        contentView.layer.borderWidth = 1
+        contentView.layer.borderColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.92, green: 0.81, blue: 0.70, alpha: 0.2)
+                : UIColor(red: 0.76, green: 0.70, blue: 0.63, alpha: 0.9)
+        }.cgColor
         contentView.clipsToBounds = true
 
         imageView.translatesAutoresizingMaskIntoConstraints = false
         imageView.contentMode = .scaleAspectFill
+        imageView.layer.cornerRadius = 3
         imageView.clipsToBounds = true
         contentView.addSubview(imageView)
 
         durLabel.translatesAutoresizingMaskIntoConstraints = false
         durLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .bold)
         durLabel.textColor = .white
-        durLabel.backgroundColor = UIColor(white: 0, alpha: 0.62)
+        durLabel.backgroundColor = UIColor(red: 0.14, green: 0.09, blue: 0.06, alpha: 0.78)
         durLabel.layer.cornerRadius = 4
         durLabel.clipsToBounds = true
         durLabel.textAlignment = .center
@@ -2418,18 +2519,18 @@ private final class GalleryMediaCell: UICollectionViewCell {
         contentView.addSubview(badgeLabel)
 
         NSLayoutConstraint.activate([
-            imageView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            imageView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            imageView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            imageView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            imageView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 3),
+            imageView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -3),
+            imageView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 3),
+            imageView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -3),
 
-            durLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -5),
-            durLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5),
+            durLabel.trailingAnchor.constraint(equalTo: imageView.trailingAnchor, constant: -4),
+            durLabel.bottomAnchor.constraint(equalTo: imageView.bottomAnchor, constant: -4),
             durLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
             durLabel.heightAnchor.constraint(equalToConstant: 18),
 
-            badgeLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
-            badgeLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -6),
+            badgeLabel.topAnchor.constraint(equalTo: imageView.topAnchor, constant: 5),
+            badgeLabel.trailingAnchor.constraint(equalTo: imageView.trailingAnchor, constant: -5),
             badgeLabel.widthAnchor.constraint(equalToConstant: 24),
             badgeLabel.heightAnchor.constraint(equalToConstant: 24),
         ])
