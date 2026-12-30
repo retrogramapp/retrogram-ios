@@ -21,6 +21,7 @@ import UIKit
 import WebKit
 import AVFoundation
 import Photos
+import PhotosUI
 import UserNotifications
 import CoreLocation
 import SafariServices
