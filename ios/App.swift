@@ -1,19 +1,22 @@
-// Retrogram for iPhone (v2.3): native Swift shell loading https://retrogramapp.github.io/
+// Retrogram for iPhone (v2.4): native Swift shell loading https://retrogramapp.github.io/
 // Native iPhone 18 Pro / 16 Pro Max enhancements:
-//  - True native AVFoundation 2011 iOS 5 Retrogram Camera (0.5x/1x/2x real optical lenses,
-//    hardware LED flash, tap-to-focus & exposure, pinch zoom, Apple HDR still capture & 15s video)
+//  - True native AVFoundation 2011 iOS 5 Retrogram Camera:
+//      * Real 0.5x / 1x / 2x / 3x optical lenses + smooth draggable zoom ruler (0.5x -> 6x)
+//      * Mathematically symmetrical 8-blade mechanical aperture iris shutter
+//      * Always-visible Photo & Video icons flanking the 2011 sliding switch
+//      * Real latest iPhone Camera Roll photo thumbnail on bottom-left gallery button (PhotoKit)
+//      * Frame aspect toggle (1:1 / 4:5 / Full) + full-sensor Apple HDR capture for any post ratio
+//      * Direct native save to iPhone Photos library (PhotoKit) for photos & 15s videos
 //  - Zero status-bar blur (native UIViewController status bar + instant html.native-ios injection)
 //  - Dynamic Light/Dark launch backing matching Retrogram's cream linen / charcoal surfaces
 //  - Clean iMessage-style keyboard (removes Safari's "< > Done" web toolbar on every focus)
 //  - AVAudioSession playback category so Music & Video audio plays even with Silent Switch ON
-//  - Native GPS permission support (NSLocationWhenInUseUsageDescription)
-//  - Real haptic feedback (UIImpactFeedbackGenerator / UINotificationFeedbackGenerator)
-//  - Native iOS Share Sheet (UIActivityViewController) + external link handling
-//  - Auto-updates automatically whenever retrogramapp.github.io is updated
+//  - Native GPS permission support, real haptic feedback, native iOS Share Sheet
 
 import UIKit
 import WebKit
 import AVFoundation
+import Photos
 import ObjectiveC.runtime
 
 @main
@@ -76,7 +79,7 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(self, name: "retrogram")
         let nativeInitScript = WKUserScript(
-            source: "document.documentElement.classList.add('native-ios');window.__rgNativeCamera=true;",
+            source: "document.documentElement.classList.add('native-ios');window.__rgNativeCamera=true;window.__rgNativeSavePhotos=true;",
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         )
@@ -158,13 +161,75 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         } else if type == "openCamera" {
             let allowVideo = (body["allowVideo"] as? Bool) ?? true
             presentNativeCamera(allowVideo: allowVideo)
+        } else if type == "saveToPhotos" {
+            let kind = (body["kind"] as? String) ?? "image"
+            let b64 = (body["data"] as? String) ?? ""
+            saveBase64ToPhotos(kind: kind, base64: b64)
         }
+    }
+
+    private func saveBase64ToPhotos(kind: String, base64: String) {
+        guard let rawData = Data(base64Encoded: base64), !rawData.isEmpty else {
+            deliverSaveResult(["ok": false, "error": "Invalid media data."])
+            return
+        }
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
+            guard status == .authorized || status == .limited else {
+                Task { @MainActor in
+                    self?.deliverSaveResult(["ok": false, "error": "Allow Photos access in iPhone Settings to save."])
+                }
+                return
+            }
+            if kind == "video" {
+                let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent("rg-save-\(UUID().uuidString).mp4")
+                do {
+                    try rawData.write(to: tmpURL)
+                } catch {
+                    Task { @MainActor in
+                        self?.deliverSaveResult(["ok": false, "error": "Could not prepare video file."])
+                    }
+                    return
+                }
+                PHPhotoLibrary.shared().performChanges({
+                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: tmpURL)
+                }) { success, err in
+                    try? FileManager.default.removeItem(at: tmpURL)
+                    Task { @MainActor in
+                        if success {
+                            self?.notifyFeedback.notificationOccurred(.success)
+                            self?.deliverSaveResult(["ok": true])
+                        } else {
+                            self?.deliverSaveResult(["ok": false, "error": err?.localizedDescription ?? "Could not save video."])
+                        }
+                    }
+                }
+            } else {
+                PHPhotoLibrary.shared().performChanges({
+                    let req = PHAssetCreationRequest.forAsset()
+                    req.addResource(with: .photo, data: rawData, options: nil)
+                }) { success, err in
+                    Task { @MainActor in
+                        if success {
+                            self?.notifyFeedback.notificationOccurred(.success)
+                            self?.deliverSaveResult(["ok": true])
+                        } else {
+                            self?.deliverSaveResult(["ok": false, "error": err?.localizedDescription ?? "Could not save photo."])
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func deliverSaveResult(_ payload: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.__rgNativeSaveResult && window.__rgNativeSaveResult(\(json));")
     }
 
     private func presentNativeCamera(allowVideo: Bool) {
         let camVC = RetrogramCameraViewController(allowVideo: allowVideo) { [weak self] payload in
             guard let self else { return }
-            // Restore playback audio session after camera closes
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try? AVAudioSession.sharedInstance().setActive(true)
             self.deliverCameraPayload(payload)
@@ -299,7 +364,7 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
 }
 
 // =========================================================================
-// MARK: - Native 2011 iOS 5 Retrogram AVFoundation Camera Controller
+// MARK: - Native 2011 iOS 5 Retrogram AVFoundation Camera Controller (v2.4)
 // =========================================================================
 
 @MainActor
@@ -308,7 +373,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
     private let onFinish: ([String: Any]) -> Void
     private var didFinish = false
 
-    // Capture session (always mutated on sessionQueue)
+    // Capture session (mutated strictly on sessionQueue)
     private let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "retrogram.camera.session")
     private let photoOutput = AVCapturePhotoOutput()
@@ -318,6 +383,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
 
     private var position: AVCaptureDevice.Position = .back
     private var flashMode: AVCaptureDevice.FlashMode = .auto
+    private var frameAspect: String = "1:1" // "1:1" | "4:5" | "orig"
     private var isVideoMode = false
     private var isRecording = false
     private var showGrid = true
@@ -325,20 +391,25 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
     private var wideZoomFactor: CGFloat = 1.0
     private var currentDisplayZoom: CGFloat = 1.0
     private var pinchStartZoom: CGFloat = 1.0
+    private var panStartZoom: CGFloat = 1.0
+    private var lastStopTick: CGFloat = 1.0
+    private var dialHideTimer: Timer?
     private var recTimer: Timer?
     private var recStartTime: Date?
 
     // UI Elements
     private let previewContainer = UIView()
+    private var previewAspectConstraint: NSLayoutConstraint?
     private let previewLayer = AVCaptureVideoPreviewLayer()
     private let gridOverlay = GridOverlayView()
     private let focusBox = FocusReticleView()
-    private let irisCurtain = UIView()
+    private let irisView = MechanicalIrisView()
     private let flashBurstView = UIView()
 
     private let topBar = UIView()
     private let flashBtn = GlossyPillButton(title: "Auto", symbol: "bolt.fill")
-    private let gridBtn = GlossyPillButton(title: "Grid", symbol: "grid")
+    private let gridBtn = GlossyPillButton(title: nil, symbol: "grid")
+    private let arBtn = GlossyPillButton(title: "1:1", symbol: nil)
     private let flipBtn = GlossyPillButton(title: nil, symbol: "arrow.triangle.2.circlepath.camera.fill")
     private let closeBtn = GlossyPillButton(title: nil, symbol: "xmark")
 
@@ -346,6 +417,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
     private let recDot = UIView()
     private let recLabel = UILabel()
 
+    private let zoomDial = ZoomRulerDialView()
     private let zoomPill = UIStackView()
     private var zoomButtons: [(CGFloat, UIButton)] = []
 
@@ -355,18 +427,27 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
     private let recProgressFill = UIView()
     private var recProgressWidth: NSLayoutConstraint?
 
-    private let libBtn = UIButton(type: .system)
+    private let libBtn = UIButton(type: .custom)
+    private let libThumbView = UIImageView()
+    private let libFallbackIcon = UIImageView()
+
     private let shutterWell = UIView()
     private let shutterBtn = UIButton(type: .custom)
     private let shutterGrad = CAGradientLayer()
     private let shutterIcon = UIImageView()
     private let recDotInner = UIView()
-    private let modeSwitch = UIControl()
+
+    // Always-visible flanking Photo & Video buttons + recessed 2011 track
+    private let modeContainer = UIStackView()
+    private let modePhotoBtn = UIButton(type: .system)
+    private let modeVideoBtn = UIButton(type: .system)
+    private let modeTrack = UIControl()
     private let modeThumb = UIView()
     private var modeThumbLeft: NSLayoutConstraint?
 
     private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
     private let medHaptic = UIImpactFeedbackGenerator(style: .medium)
+    private let selHaptic = UISelectionFeedbackGenerator()
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -382,6 +463,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         super.viewDidLoad()
         view.backgroundColor = UIColor(red: 0.035, green: 0.027, blue: 0.024, alpha: 1) // #090706
         setupUI()
+        loadLatestLibraryPhoto()
         checkPermissionAndStart()
     }
 
@@ -395,9 +477,53 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         recTimer?.invalidate()
+        dialHideTimer?.invalidate()
         let sess = session
         sessionQueue.async {
             if sess.isRunning { sess.stopRunning() }
+        }
+    }
+
+    // MARK: - Load Real Latest Photo from iPhone Camera Roll
+
+    private func loadLatestLibraryPhoto() {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status == .authorized || status == .limited {
+            fetchLatestThumbnail()
+        } else if status == .notDetermined {
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { [weak self] nextStatus in
+                if nextStatus == .authorized || nextStatus == .limited {
+                    Task { @MainActor in self?.fetchLatestThumbnail() }
+                }
+            }
+        }
+    }
+
+    private func fetchLatestThumbnail() {
+        let opts = PHFetchOptions()
+        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        opts.fetchLimit = 1
+        let assets = PHAsset.fetchAssets(with: .image, options: opts)
+        guard let latest = assets.firstObject else { return }
+
+        let reqOpts = PHImageRequestOptions()
+        reqOpts.deliveryMode = .opportunistic
+        reqOpts.resizeMode = .fast
+        reqOpts.isNetworkAccessAllowed = false
+
+        PHImageManager.default().requestImage(
+            for: latest,
+            targetSize: CGSize(width: 150, height: 150),
+            contentMode: .aspectFill,
+            options: reqOpts
+        ) { [weak self] img, _ in
+            guard let img else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                self.libThumbView.image = img
+                self.libThumbView.isHidden = false
+                self.libFallbackIcon.isHidden = true
+            }
         }
     }
 
@@ -411,15 +537,16 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         flashBtn.addTarget(self, action: #selector(tapFlash), for: .touchUpInside)
         gridBtn.isActive = true
         gridBtn.addTarget(self, action: #selector(tapGrid), for: .touchUpInside)
+        arBtn.addTarget(self, action: #selector(tapAspect), for: .touchUpInside)
         flipBtn.addTarget(self, action: #selector(tapFlip), for: .touchUpInside)
         closeBtn.addTarget(self, action: #selector(tapClose), for: .touchUpInside)
 
-        let leftStack = UIStackView(arrangedSubviews: [flashBtn, gridBtn])
-        leftStack.spacing = 8
+        let leftStack = UIStackView(arrangedSubviews: [flashBtn, gridBtn, arBtn])
+        leftStack.spacing = 7
         leftStack.translatesAutoresizingMaskIntoConstraints = false
 
         let rightStack = UIStackView(arrangedSubviews: [flipBtn, closeBtn])
-        rightStack.spacing = 8
+        rightStack.spacing = 7
         rightStack.translatesAutoresizingMaskIntoConstraints = false
 
         topBar.addSubview(leftStack)
@@ -427,7 +554,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
 
         // 2. Recording timer pill
         recPill.translatesAutoresizingMaskIntoConstraints = false
-        recPill.backgroundColor = UIColor(red: 0.09, green: 0.055, blue: 0.043, alpha: 0.86)
+        recPill.backgroundColor = UIColor(red: 0.09, green: 0.055, blue: 0.043, alpha: 0.88)
         recPill.layer.cornerRadius = 14
         recPill.layer.borderWidth = 1
         recPill.layer.borderColor = UIColor(white: 1, alpha: 0.18).cgColor
@@ -446,7 +573,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         recPill.addSubview(recLabel)
         view.addSubview(recPill)
 
-        // 3. Square 1:1 Viewfinder Stage
+        // 3. Multi-Aspect Viewfinder Stage (default 1:1, smoothly toggles 1:1 / 4:5 / Full)
         previewContainer.translatesAutoresizingMaskIntoConstraints = false
         previewContainer.backgroundColor = UIColor(red: 0.05, green: 0.04, blue: 0.03, alpha: 1)
         previewContainer.clipsToBounds = true
@@ -467,24 +594,31 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         focusBox.isUserInteractionEnabled = false
         previewContainer.addSubview(focusBox)
 
-        // Classic optical zoom pill (0.5x | 1x | 2x)
+        // Smooth Draggable Zoom Ruler Dial (appears cleanly above zoomPill while scrubbing)
+        zoomDial.translatesAutoresizingMaskIntoConstraints = false
+        zoomDial.alpha = 0
+        zoomDial.isUserInteractionEnabled = false
+        previewContainer.addSubview(zoomDial)
+
+        // Classic optical zoom pill (0.5x | 1x | 2x | 3x) — tap to ramp OR drag horizontally smoothly!
         zoomPill.translatesAutoresizingMaskIntoConstraints = false
         zoomPill.axis = .horizontal
         zoomPill.spacing = 2
         zoomPill.layoutMargins = UIEdgeInsets(top: 3, left: 3, bottom: 3, right: 3)
         zoomPill.isLayoutMarginsRelativeArrangement = true
-        zoomPill.backgroundColor = UIColor(red: 0.07, green: 0.05, blue: 0.04, alpha: 0.76)
-        zoomPill.layer.cornerRadius = 15
+        zoomPill.backgroundColor = UIColor(red: 0.07, green: 0.05, blue: 0.04, alpha: 0.8)
+        zoomPill.layer.cornerRadius = 15.5
         zoomPill.layer.borderWidth = 1
-        zoomPill.layer.borderColor = UIColor(red: 1.0, green: 0.94, blue: 0.88, alpha: 0.18).cgColor
+        zoomPill.layer.borderColor = UIColor(red: 1.0, green: 0.94, blue: 0.88, alpha: 0.2).cgColor
         previewContainer.addSubview(zoomPill)
 
-        // Shutter iris curtain
-        irisCurtain.translatesAutoresizingMaskIntoConstraints = false
-        irisCurtain.backgroundColor = UIColor(red: 0.09, green: 0.07, blue: 0.055, alpha: 1)
-        irisCurtain.isUserInteractionEnabled = false
-        irisCurtain.alpha = 1
-        previewContainer.addSubview(irisCurtain)
+        let zoomPan = UIPanGestureRecognizer(target: self, action: #selector(handleZoomPan(_:)))
+        zoomPill.addGestureRecognizer(zoomPan)
+
+        // Symmetrical 8-Blade Mechanical Iris Shutter
+        irisView.translatesAutoresizingMaskIntoConstraints = false
+        irisView.isUserInteractionEnabled = false
+        previewContainer.addSubview(irisView)
 
         let tapFocus = UITapGestureRecognizer(target: self, action: #selector(handleTapFocus(_:)))
         previewContainer.addGestureRecognizer(tapFocus)
@@ -516,16 +650,29 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         recProgressTrack.addSubview(recProgressFill)
         deck.addSubview(recProgressTrack)
 
-        // Left: Photo Library framed instant-print button
+        // Left: Photo Library framed instant-print button showing REAL latest Camera Roll photo!
         libBtn.translatesAutoresizingMaskIntoConstraints = false
-        libBtn.setImage(UIImage(systemName: "photo.on.rectangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .semibold)), for: .normal)
-        libBtn.tintColor = UIColor(red: 0.95, green: 0.91, blue: 0.85, alpha: 1)
         libBtn.backgroundColor = UIColor(red: 0.24, green: 0.18, blue: 0.14, alpha: 1)
-        libBtn.layer.cornerRadius = 9
-        libBtn.layer.borderWidth = 1.5
-        libBtn.layer.borderColor = UIColor(red: 0.92, green: 0.83, blue: 0.74, alpha: 0.42).cgColor
+        libBtn.layer.cornerRadius = 10
+        libBtn.clipsToBounds = true
+        libBtn.layer.borderWidth = 1.6
+        libBtn.layer.borderColor = UIColor(red: 0.94, green: 0.85, blue: 0.76, alpha: 0.55).cgColor
         libBtn.addTarget(self, action: #selector(tapLibrary), for: .touchUpInside)
         deck.addSubview(libBtn)
+
+        libThumbView.translatesAutoresizingMaskIntoConstraints = false
+        libThumbView.contentMode = .scaleAspectFill
+        libThumbView.clipsToBounds = true
+        libThumbView.layer.cornerRadius = 7.5
+        libThumbView.isUserInteractionEnabled = false
+        libThumbView.isHidden = true
+        libBtn.addSubview(libThumbView)
+
+        libFallbackIcon.translatesAutoresizingMaskIntoConstraints = false
+        libFallbackIcon.image = UIImage(systemName: "photo.on.rectangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .semibold))
+        libFallbackIcon.tintColor = UIColor(red: 0.95, green: 0.91, blue: 0.85, alpha: 1)
+        libFallbackIcon.isUserInteractionEnabled = false
+        libBtn.addSubview(libFallbackIcon)
 
         // Center: ICONIC 2011 iOS 5 Raised Brushed-Metallic Oval/Pill Shutter Button
         shutterWell.translatesAutoresizingMaskIntoConstraints = false
@@ -559,57 +706,70 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
 
         recDotInner.translatesAutoresizingMaskIntoConstraints = false
         recDotInner.backgroundColor = UIColor(red: 0.85, green: 0.15, blue: 0.21, alpha: 1)
-        recDotInner.layer.cornerRadius = 9
+        recDotInner.layer.cornerRadius = 9.5
         recDotInner.layer.borderWidth = 1
         recDotInner.layer.borderColor = UIColor(red: 0.42, green: 0.05, blue: 0.08, alpha: 0.7).cgColor
         recDotInner.isUserInteractionEnabled = false
         recDotInner.isHidden = true
         shutterBtn.addSubview(recDotInner)
 
-        // Right: ICONIC 2011 iOS 5 Sliding Photo / Video Mode Switch
-        modeSwitch.translatesAutoresizingMaskIntoConstraints = false
-        modeSwitch.backgroundColor = UIColor(red: 0.08, green: 0.06, blue: 0.045, alpha: 1)
-        modeSwitch.layer.cornerRadius = 15
-        modeSwitch.layer.borderWidth = 1
-        modeSwitch.layer.borderColor = UIColor(red: 1.0, green: 0.94, blue: 0.88, alpha: 0.22).cgColor
-        modeSwitch.isHidden = !allowVideo
-        modeSwitch.addTarget(self, action: #selector(tapModeSwitch), for: .touchUpInside)
-        deck.addSubview(modeSwitch)
+        // Right: Always-visible Photo [📷] — [●  ] — [🎥] Video 2011 Switch (neither icon ever disappears!)
+        modeContainer.translatesAutoresizingMaskIntoConstraints = false
+        modeContainer.axis = .horizontal
+        modeContainer.alignment = .center
+        modeContainer.spacing = 6
+        modeContainer.isHidden = !allowVideo
+        deck.addSubview(modeContainer)
 
-        let camGlyph = UIImageView(image: UIImage(systemName: "camera.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)))
-        camGlyph.tintColor = UIColor(red: 1.0, green: 0.96, blue: 0.91, alpha: 0.58)
-        camGlyph.translatesAutoresizingMaskIntoConstraints = false
-        let vidGlyph = UIImageView(image: UIImage(systemName: "video.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)))
-        vidGlyph.tintColor = UIColor(red: 1.0, green: 0.96, blue: 0.91, alpha: 0.58)
-        vidGlyph.translatesAutoresizingMaskIntoConstraints = false
+        let iconCfg = UIImage.SymbolConfiguration(pointSize: 13.5, weight: .bold)
+        modePhotoBtn.translatesAutoresizingMaskIntoConstraints = false
+        modePhotoBtn.setImage(UIImage(systemName: "camera.fill", withConfiguration: iconCfg), for: .normal)
+        modePhotoBtn.addTarget(self, action: #selector(tapModePhoto), for: .touchUpInside)
+
+        modeVideoBtn.translatesAutoresizingMaskIntoConstraints = false
+        modeVideoBtn.setImage(UIImage(systemName: "video.fill", withConfiguration: iconCfg), for: .normal)
+        modeVideoBtn.addTarget(self, action: #selector(tapModeVideo), for: .touchUpInside)
+
+        modeTrack.translatesAutoresizingMaskIntoConstraints = false
+        modeTrack.backgroundColor = UIColor(red: 0.07, green: 0.05, blue: 0.038, alpha: 1)
+        modeTrack.layer.cornerRadius = 12
+        modeTrack.layer.borderWidth = 1
+        modeTrack.layer.borderColor = UIColor(red: 1.0, green: 0.94, blue: 0.88, alpha: 0.22).cgColor
+        modeTrack.addTarget(self, action: #selector(tapModeToggle), for: .touchUpInside)
 
         modeThumb.translatesAutoresizingMaskIntoConstraints = false
-        modeThumb.backgroundColor = UIColor(red: 0.90, green: 0.85, blue: 0.78, alpha: 1)
-        modeThumb.layer.cornerRadius = 12
+        modeThumb.backgroundColor = UIColor(red: 0.93, green: 0.88, blue: 0.82, alpha: 1)
+        modeThumb.layer.cornerRadius = 9
         modeThumb.layer.borderWidth = 1
         modeThumb.layer.borderColor = UIColor(red: 0.12, green: 0.08, blue: 0.06, alpha: 1).cgColor
         modeThumb.isUserInteractionEnabled = false
+        modeTrack.addSubview(modeThumb)
 
-        modeSwitch.addSubview(camGlyph)
-        modeSwitch.addSubview(vidGlyph)
-        modeSwitch.addSubview(modeThumb)
+        modeContainer.addArrangedSubview(modePhotoBtn)
+        modeContainer.addArrangedSubview(modeTrack)
+        modeContainer.addArrangedSubview(modeVideoBtn)
+        syncModeSwitchAppearance(animated: false)
 
-        // Screen flash overlay (for front selfie flash)
+        // Screen flash overlay (front selfie flash)
         flashBurstView.translatesAutoresizingMaskIntoConstraints = false
         flashBurstView.backgroundColor = UIColor(red: 1.0, green: 0.98, blue: 0.93, alpha: 1)
         flashBurstView.alpha = 0
         flashBurstView.isUserInteractionEnabled = false
         view.addSubview(flashBurstView)
 
-        let thumbLeft = modeThumb.leadingAnchor.constraint(equalTo: modeSwitch.leadingAnchor, constant: 2.5)
+        let thumbLeft = modeThumb.leadingAnchor.constraint(equalTo: modeTrack.leadingAnchor, constant: 3)
         modeThumbLeft = thumbLeft
         let progW = recProgressFill.widthAnchor.constraint(equalToConstant: 0)
         recProgressWidth = progW
 
+        let arC = previewContainer.heightAnchor.constraint(equalTo: previewContainer.widthAnchor, multiplier: 1.0)
+        arC.priority = UILayoutPriority(999)
+        previewAspectConstraint = arC
+
         NSLayoutConstraint.activate([
             topBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
-            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
             topBar.heightAnchor.constraint(equalToConstant: 36),
 
             leftStack.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
@@ -630,27 +790,34 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
 
             previewContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             previewContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            previewContainer.heightAnchor.constraint(equalTo: previewContainer.widthAnchor),
-            previewContainer.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -18),
+            previewContainer.topAnchor.constraint(greaterThanOrEqualTo: topBar.bottomAnchor, constant: 8),
+            previewContainer.bottomAnchor.constraint(lessThanOrEqualTo: deck.topAnchor, constant: -8),
+            previewContainer.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -14),
+            arC,
 
             gridOverlay.topAnchor.constraint(equalTo: previewContainer.topAnchor),
             gridOverlay.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor),
             gridOverlay.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor),
             gridOverlay.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor),
 
-            irisCurtain.topAnchor.constraint(equalTo: previewContainer.topAnchor),
-            irisCurtain.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor),
-            irisCurtain.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor),
-            irisCurtain.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor),
+            irisView.topAnchor.constraint(equalTo: previewContainer.topAnchor),
+            irisView.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor),
+            irisView.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor),
+            irisView.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor),
 
             zoomPill.centerXAnchor.constraint(equalTo: previewContainer.centerXAnchor),
             zoomPill.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor, constant: -12),
-            zoomPill.heightAnchor.constraint(equalToConstant: 30),
+            zoomPill.heightAnchor.constraint(equalToConstant: 31),
+
+            zoomDial.centerXAnchor.constraint(equalTo: previewContainer.centerXAnchor),
+            zoomDial.bottomAnchor.constraint(equalTo: zoomPill.topAnchor, constant: -7),
+            zoomDial.widthAnchor.constraint(equalToConstant: 244),
+            zoomDial.heightAnchor.constraint(equalToConstant: 50),
 
             deck.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             deck.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             deck.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            deck.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -82),
+            deck.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -84),
 
             deckTopLine.topAnchor.constraint(equalTo: deck.topAnchor),
             deckTopLine.leadingAnchor.constraint(equalTo: deck.leadingAnchor),
@@ -681,28 +848,37 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
 
             recDotInner.centerXAnchor.constraint(equalTo: shutterBtn.centerXAnchor),
             recDotInner.centerYAnchor.constraint(equalTo: shutterBtn.centerYAnchor),
-            recDotInner.widthAnchor.constraint(equalToConstant: 18),
-            recDotInner.heightAnchor.constraint(equalToConstant: 18),
+            recDotInner.widthAnchor.constraint(equalToConstant: 19),
+            recDotInner.heightAnchor.constraint(equalToConstant: 19),
 
-            libBtn.leadingAnchor.constraint(equalTo: deck.leadingAnchor, constant: 20),
+            libBtn.leadingAnchor.constraint(equalTo: deck.leadingAnchor, constant: 18),
             libBtn.centerYAnchor.constraint(equalTo: shutterWell.centerYAnchor),
-            libBtn.widthAnchor.constraint(equalToConstant: 44),
-            libBtn.heightAnchor.constraint(equalToConstant: 44),
+            libBtn.widthAnchor.constraint(equalToConstant: 46),
+            libBtn.heightAnchor.constraint(equalToConstant: 46),
 
-            modeSwitch.trailingAnchor.constraint(equalTo: deck.trailingAnchor, constant: -20),
-            modeSwitch.centerYAnchor.constraint(equalTo: shutterWell.centerYAnchor),
-            modeSwitch.widthAnchor.constraint(equalToConstant: 68),
-            modeSwitch.heightAnchor.constraint(equalToConstant: 30),
+            libThumbView.topAnchor.constraint(equalTo: libBtn.topAnchor, constant: 2),
+            libThumbView.bottomAnchor.constraint(equalTo: libBtn.bottomAnchor, constant: -2),
+            libThumbView.leadingAnchor.constraint(equalTo: libBtn.leadingAnchor, constant: 2),
+            libThumbView.trailingAnchor.constraint(equalTo: libBtn.trailingAnchor, constant: -2),
 
-            camGlyph.leadingAnchor.constraint(equalTo: modeSwitch.leadingAnchor, constant: 9),
-            camGlyph.centerYAnchor.constraint(equalTo: modeSwitch.centerYAnchor),
-            vidGlyph.trailingAnchor.constraint(equalTo: modeSwitch.trailingAnchor, constant: -9),
-            vidGlyph.centerYAnchor.constraint(equalTo: modeSwitch.centerYAnchor),
+            libFallbackIcon.centerXAnchor.constraint(equalTo: libBtn.centerXAnchor),
+            libFallbackIcon.centerYAnchor.constraint(equalTo: libBtn.centerYAnchor),
+
+            modeContainer.trailingAnchor.constraint(equalTo: deck.trailingAnchor, constant: -14),
+            modeContainer.centerYAnchor.constraint(equalTo: shutterWell.centerYAnchor),
+
+            modePhotoBtn.widthAnchor.constraint(equalToConstant: 24),
+            modePhotoBtn.heightAnchor.constraint(equalToConstant: 28),
+            modeVideoBtn.widthAnchor.constraint(equalToConstant: 24),
+            modeVideoBtn.heightAnchor.constraint(equalToConstant: 28),
+
+            modeTrack.widthAnchor.constraint(equalToConstant: 44),
+            modeTrack.heightAnchor.constraint(equalToConstant: 24),
 
             thumbLeft,
-            modeThumb.centerYAnchor.constraint(equalTo: modeSwitch.centerYAnchor),
-            modeThumb.widthAnchor.constraint(equalToConstant: 31),
-            modeThumb.heightAnchor.constraint(equalToConstant: 24),
+            modeThumb.centerYAnchor.constraint(equalTo: modeTrack.centerYAnchor),
+            modeThumb.widthAnchor.constraint(equalToConstant: 18),
+            modeThumb.heightAnchor.constraint(equalToConstant: 18),
 
             flashBurstView.topAnchor.constraint(equalTo: view.topAnchor),
             flashBurstView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -822,8 +998,10 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
                 self.hasUltraWide = foundUW
                 self.wideZoomFactor = foundWide
                 self.currentDisplayZoom = 1.0
+                self.zoomDial.minZoom = foundUW ? 0.5 : 1.0
+                self.zoomDial.maxZoom = 6.0
                 self.rebuildZoomPills()
-                UIView.animate(withDuration: 0.22) { self.irisCurtain.alpha = 0 }
+                self.irisView.openIris(animated: true)
             }
         }
     }
@@ -832,14 +1010,14 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         zoomPill.arrangedSubviews.forEach { $0.removeFromSuperview() }
         zoomButtons = []
         let options: [(CGFloat, String)] = hasUltraWide
-            ? [(0.5, "0.5×"), (1.0, "1×"), (2.0, "2×")]
-            : [(1.0, "1×"), (2.0, "2×")]
+            ? [(0.5, "0.5×"), (1.0, "1×"), (2.0, "2×"), (3.0, "3×")]
+            : [(1.0, "1×"), (2.0, "2×"), (3.0, "3×")]
 
         for (zVal, title) in options {
             let btn = UIButton(type: .custom)
             btn.setTitle(title, for: .normal)
-            btn.titleLabel?.font = .systemFont(ofSize: 11, weight: .bold)
-            btn.layer.cornerRadius = 12
+            btn.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 11, weight: .bold)
+            btn.layer.cornerRadius = 12.5
             btn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
             btn.tag = Int(round(zVal * 10))
             btn.addTarget(self, action: #selector(tapZoomPreset(_:)), for: .touchUpInside)
@@ -849,24 +1027,69 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         highlightZoomButton()
     }
 
+    private func formatZoom(_ z: CGFloat) -> String {
+        let r = (z * 10).rounded() / 10
+        if abs(r - r.rounded()) < 0.01 { return "\(Int(r.rounded()))×" }
+        return String(format: "%.1f×", r)
+    }
+
     private func highlightZoomButton() {
-        for (zVal, btn) in zoomButtons {
-            let on = abs(zVal - currentDisplayZoom) < 0.22
-            btn.backgroundColor = on ? UIColor(red: 0.67, green: 0.45, blue: 0.32, alpha: 1) : .clear
-            btn.setTitleColor(on ? UIColor(red: 1, green: 0.98, blue: 0.95, alpha: 1) : UIColor(white: 1, alpha: 0.78), for: .normal)
+        guard !zoomButtons.isEmpty else { return }
+        var closestIdx = 0
+        var minDiff: CGFloat = 999
+        for (idx, item) in zoomButtons.enumerated() {
+            let d = abs(item.0 - currentDisplayZoom)
+            if d < minDiff { minDiff = d; closestIdx = idx }
+        }
+        for (idx, item) in zoomButtons.enumerated() {
+            let on = idx == closestIdx
+            item.1.backgroundColor = on ? UIColor(red: 0.67, green: 0.45, blue: 0.32, alpha: 1) : .clear
+            item.1.setTitleColor(on ? UIColor(red: 1, green: 0.98, blue: 0.95, alpha: 1) : UIColor(white: 1, alpha: 0.78), for: .normal)
+            item.1.setTitle(on ? formatZoom(currentDisplayZoom) : formatZoom(item.0), for: .normal)
         }
     }
 
-    private func setDisplayZoom(_ displayZoom: CGFloat) {
+    private func setDisplayZoom(_ displayZoom: CGFloat, animated: Bool = false, hapticStops: Bool = false) {
         guard let dev = videoInput?.device else { return }
         let minDisplay: CGFloat = hasUltraWide ? 0.5 : 1.0
-        let clampedDisplay = max(minDisplay, min(5.0, displayZoom))
+        let clampedDisplay = max(minDisplay, min(6.0, displayZoom))
         let hwFactor = max(1.0, min(dev.activeFormat.videoMaxZoomFactor, clampedDisplay * wideZoomFactor))
         currentDisplayZoom = hwFactor / wideZoomFactor
         try? dev.lockForConfiguration()
-        dev.videoZoomFactor = hwFactor
+        if animated {
+            dev.cancelVideoZoomRamp()
+            dev.ramp(toVideoZoomFactor: hwFactor, withRate: 8.5)
+        } else {
+            dev.cancelVideoZoomRamp()
+            dev.videoZoomFactor = hwFactor
+        }
         dev.unlockForConfiguration()
+
+        if hapticStops {
+            for stop: CGFloat in [0.5, 1.0, 2.0, 3.0, 5.0] {
+                if abs(currentDisplayZoom - stop) < 0.055 && lastStopTick != stop {
+                    lastStopTick = stop
+                    selHaptic.selectionChanged()
+                }
+            }
+        }
+        zoomDial.update(zoom: currentDisplayZoom)
         highlightZoomButton()
+    }
+
+    private func showZoomDial(autoHideAfter delay: TimeInterval? = nil) {
+        dialHideTimer?.invalidate()
+        zoomDial.update(zoom: currentDisplayZoom)
+        if zoomDial.alpha < 0.99 {
+            UIView.animate(withDuration: 0.16) { self.zoomDial.alpha = 1 }
+        }
+        if let delay {
+            dialHideTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+                Task { @MainActor in
+                    UIView.animate(withDuration: 0.2) { self?.zoomDial.alpha = 0 }
+                }
+            }
+        }
     }
 
     // MARK: - Actions & Gestures
@@ -886,15 +1109,15 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         switch flashMode {
         case .auto:
             flashMode = .on
-            flashBtn.setLabel("On")
+            flashBtn.setLabel("On", symbol: "bolt.fill")
             flashBtn.isActive = true
         case .on:
             flashMode = .off
-            flashBtn.setLabel("Off")
+            flashBtn.setLabel("Off", symbol: "bolt.slash.fill")
             flashBtn.isActive = false
         default:
             flashMode = .auto
-            flashBtn.setLabel("Auto")
+            flashBtn.setLabel("Auto", symbol: "bolt.fill")
             flashBtn.isActive = false
         }
         if isRecording { setTorch(flashMode == .on) }
@@ -907,27 +1130,80 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         gridOverlay.isHidden = !showGrid
     }
 
+    @objc private func tapAspect() {
+        lightHaptic.impactOccurred()
+        let mult: CGFloat
+        if frameAspect == "1:1" {
+            frameAspect = "4:5"
+            arBtn.setLabel("4:5", symbol: nil)
+            arBtn.isActive = true
+            mult = 1.25
+        } else if frameAspect == "4:5" {
+            frameAspect = "orig"
+            arBtn.setLabel("Full", symbol: nil)
+            arBtn.isActive = true
+            mult = 1.333
+        } else {
+            frameAspect = "1:1"
+            arBtn.setLabel("1:1", symbol: nil)
+            arBtn.isActive = false
+            mult = 1.0
+        }
+        if let old = previewAspectConstraint { old.isActive = false }
+        let next = previewContainer.heightAnchor.constraint(equalTo: previewContainer.widthAnchor, multiplier: mult)
+        next.priority = UILayoutPriority(999)
+        next.isActive = true
+        previewAspectConstraint = next
+        UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.3) {
+            self.view.layoutIfNeeded()
+        }
+    }
+
     @objc private func tapFlip() {
         guard !isRecording else { return }
         lightHaptic.impactOccurred()
-        UIView.animate(withDuration: 0.14) { self.irisCurtain.alpha = 1 }
+        irisView.closeIris(animated: true)
         let nextPos: AVCaptureDevice.Position = (position == .back) ? .front : .back
         configureSession(position: nextPos, withAudio: isVideoMode)
     }
 
     @objc private func tapZoomPreset(_ sender: UIButton) {
         lightHaptic.impactOccurred()
-        setDisplayZoom(CGFloat(sender.tag) / 10.0)
+        setDisplayZoom(CGFloat(sender.tag) / 10.0, animated: true)
+        showZoomDial(autoHideAfter: 0.9)
+    }
+
+    @objc private func handleZoomPan(_ gr: UIPanGestureRecognizer) {
+        switch gr.state {
+        case .began:
+            panStartZoom = currentDisplayZoom
+            selHaptic.prepare()
+            showZoomDial()
+        case .changed:
+            let dx = gr.translation(in: previewContainer).x
+            // Smooth logarithmic feel across 0.5x -> 6x
+            let factor = pow(2.0, dx / 95.0)
+            setDisplayZoom(panStartZoom * factor, animated: false, hapticStops: true)
+        default:
+            showZoomDial(autoHideAfter: 0.85)
+        }
     }
 
     @objc private func handlePinch(_ gr: UIPinchGestureRecognizer) {
-        if gr.state == .began { pinchStartZoom = currentDisplayZoom }
-        else if gr.state == .changed { setDisplayZoom(pinchStartZoom * gr.scale) }
+        if gr.state == .began {
+            pinchStartZoom = currentDisplayZoom
+            selHaptic.prepare()
+            showZoomDial()
+        } else if gr.state == .changed {
+            setDisplayZoom(pinchStartZoom * gr.scale, animated: false, hapticStops: true)
+        } else {
+            showZoomDial(autoHideAfter: 0.8)
+        }
     }
 
     @objc private func handleTapFocus(_ gr: UITapGestureRecognizer) {
         let pt = gr.location(in: previewContainer)
-        if zoomPill.frame.insetBy(dx: -8, dy: -8).contains(pt) { return }
+        if zoomPill.frame.insetBy(dx: -10, dy: -10).contains(pt) { return }
         lightHaptic.impactOccurred()
         focusBox.animate(at: pt)
 
@@ -945,18 +1221,32 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         dev.unlockForConfiguration()
     }
 
-    @objc private func tapModeSwitch() {
-        guard allowVideo, !isRecording else { return }
+    private func setVideoMode(_ video: Bool) {
+        guard allowVideo, !isRecording, isVideoMode != video else { return }
         lightHaptic.impactOccurred()
-        isVideoMode.toggle()
-        modeThumbLeft?.constant = isVideoMode ? 34.5 : 2.5
-        shutterIcon.isHidden = isVideoMode
-        recDotInner.isHidden = !isVideoMode
-        UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0.4) {
-            self.modeSwitch.layoutIfNeeded()
-        }
+        isVideoMode = video
+        syncModeSwitchAppearance(animated: true)
         configureSession(position: position, withAudio: isVideoMode)
     }
+
+    private func syncModeSwitchAppearance(animated: Bool) {
+        modeThumbLeft?.constant = isVideoMode ? 23 : 3
+        shutterIcon.isHidden = isVideoMode
+        recDotInner.isHidden = !isVideoMode
+        let activeTint = UIColor(red: 1.0, green: 0.96, blue: 0.90, alpha: 1.0)
+        let mutedTint = UIColor(red: 1.0, green: 0.96, blue: 0.90, alpha: 0.42)
+        modePhotoBtn.tintColor = isVideoMode ? mutedTint : activeTint
+        modeVideoBtn.tintColor = isVideoMode ? activeTint : mutedTint
+        if animated {
+            UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0.4) {
+                self.modeTrack.layoutIfNeeded()
+            }
+        }
+    }
+
+    @objc private func tapModePhoto() { setVideoMode(false) }
+    @objc private func tapModeVideo() { setVideoMode(true) }
+    @objc private func tapModeToggle() { setVideoMode(!isVideoMode) }
 
     @objc private func tapShutter() {
         medHaptic.impactOccurred()
@@ -975,7 +1265,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         dev.unlockForConfiguration()
     }
 
-    // MARK: - Still Capture (Full Apple HDR / Photonic Engine + 960x960 Square Crop)
+    // MARK: - Full-Sensor Apple HDR Still Capture (ready for ANY aspect ratio in Studio!)
 
     private func captureStillPhoto() {
         shutterBtn.isEnabled = false
@@ -987,10 +1277,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
             if self.position == .back, self.photoOutput.supportedFlashModes.contains(self.flashMode) {
                 settings.flashMode = self.flashMode
             }
-            // Classic 2011 iOS 5 quick iris blink
-            UIView.animate(withDuration: 0.08, animations: { self.irisCurtain.alpha = 0.92 }) { _ in
-                UIView.animate(withDuration: 0.14) { self.irisCurtain.alpha = 0 }
-            }
+            self.irisView.blinkShutter()
             self.photoOutput.capturePhoto(with: settings, delegate: self)
         }
 
@@ -1016,38 +1303,38 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
                 self.finish(with: ["kind": "cancel"])
                 return
             }
-            let squared = Self.cropCenterSquare(img, mirror: self.position == .front, targetSize: 1080)
-            guard let jpg = squared.jpegData(compressionQuality: 0.86) else {
+            let normalized = Self.resizePreservingAspect(img, mirror: self.position == .front, maxLongEdge: 1440)
+            guard let jpg = normalized.jpegData(compressionQuality: 0.88) else {
                 self.finish(with: ["kind": "cancel"])
                 return
             }
             self.finish(with: [
                 "kind": "image",
                 "mime": "image/jpeg",
+                "aspect": self.frameAspect,
                 "data": jpg.base64EncodedString(),
             ])
         }
     }
 
-    private static func cropCenterSquare(_ image: UIImage, mirror: Bool, targetSize: CGFloat) -> UIImage {
+    private static func resizePreservingAspect(_ image: UIImage, mirror: Bool, maxLongEdge: CGFloat) -> UIImage {
         let size = image.size
-        let side = min(size.width, size.height)
-        let scale = targetSize / side
-        let drawW = size.width * scale
-        let drawH = size.height * scale
-        let ox = (targetSize - drawW) / 2.0
-        let oy = (targetSize - drawH) / 2.0
+        let longEdge = max(size.width, size.height)
+        let scale = min(1.0, maxLongEdge / max(1, longEdge))
+        let outW = max(320, round(size.width * scale))
+        let outH = max(320, round(size.height * scale))
+        let outSize = CGSize(width: outW, height: outH)
 
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 1.0
         fmt.opaque = true
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: targetSize, height: targetSize), format: fmt)
+        let renderer = UIGraphicsImageRenderer(size: outSize, format: fmt)
         return renderer.image { ctx in
             if mirror {
-                ctx.cgContext.translateBy(x: targetSize, y: 0)
+                ctx.cgContext.translateBy(x: outW, y: 0)
                 ctx.cgContext.scaleBy(x: -1, y: 1)
             }
-            image.draw(in: CGRect(x: ox, y: oy, width: drawW, height: drawH))
+            image.draw(in: CGRect(origin: .zero, size: outSize))
         }
     }
 
@@ -1065,9 +1352,10 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         recProgressTrack.isHidden = false
         recProgressWidth?.constant = 0
         recLabel.text = "00:00 / 00:15"
+        shutterWell.layer.borderColor = UIColor(red: 1.0, green: 0.3, blue: 0.35, alpha: 0.78).cgColor
         UIView.animate(withDuration: 0.16) {
             self.recDotInner.layer.cornerRadius = 4
-            self.recDotInner.transform = CGAffineTransform(scaleX: 0.85, y: 0.85)
+            self.recDotInner.transform = CGAffineTransform(scaleX: 0.84, y: 0.84)
         }
 
         movieOutput.startRecording(to: outURL, recordingDelegate: self)
@@ -1091,8 +1379,9 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         setTorch(false)
         recPill.isHidden = true
         recProgressTrack.isHidden = true
+        shutterWell.layer.borderColor = UIColor(red: 1.0, green: 0.94, blue: 0.88, alpha: 0.18).cgColor
         UIView.animate(withDuration: 0.16) {
-            self.recDotInner.layer.cornerRadius = 9
+            self.recDotInner.layer.cornerRadius = 9.5
             self.recDotInner.transform = .identity
         }
         if movieOutput.isRecording { movieOutput.stopRecording() }
@@ -1113,6 +1402,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
             self.finish(with: [
                 "kind": "video",
                 "mime": "video/mp4",
+                "aspect": self.frameAspect,
                 "data": bytes.base64EncodedString(),
             ])
         }
@@ -1122,6 +1412,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         guard !didFinish else { return }
         didFinish = true
         recTimer?.invalidate()
+        dialHideTimer?.invalidate()
         setTorch(false)
         let sess = session
         sessionQueue.async {
@@ -1133,40 +1424,219 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
     }
 }
 
-// MARK: - 2011 iOS 5 Camera Helper Views
+// =========================================================================
+// MARK: - 2011 iOS 5 Camera Helper Views (Symmetrical Iris, Zoom Ruler, Pills)
+// =========================================================================
+
+/// 100% mathematically symmetrical 8-blade mechanical aperture iris shutter.
+private final class MechanicalIrisView: UIView {
+    private var bladeLayers: [CAShapeLayer] = []
+    private let centerRing = CAShapeLayer()
+    private var isClosed = true
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        clipsToBounds = true
+        for _ in 0..<8 {
+            let blade = CAShapeLayer()
+            blade.fillColor = UIColor(red: 0.13, green: 0.098, blue: 0.076, alpha: 1).cgColor
+            blade.strokeColor = UIColor(red: 0.88, green: 0.76, blue: 0.64, alpha: 0.18).cgColor
+            blade.lineWidth = 1.0
+            layer.addSublayer(blade)
+            bladeLayers.append(blade)
+        }
+        centerRing.fillColor = UIColor(red: 0.08, green: 0.06, blue: 0.045, alpha: 1).cgColor
+        centerRing.strokeColor = UIColor(red: 0.88, green: 0.76, blue: 0.64, alpha: 0.24).cgColor
+        centerRing.lineWidth = 1.2
+        layer.addSublayer(centerRing)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let cx = bounds.midX
+        let cy = bounds.midY
+        let r = hypot(bounds.width, bounds.height) * 0.72
+        guard r > 10 else { return }
+
+        // One exact curved crescent-wedge blade path centered on origin (0,0), repeated at 8 exact 45-degree angles!
+        let path = UIBezierPath()
+        path.move(to: .zero)
+        path.addQuadCurve(to: CGPoint(x: r * 0.42, y: -r * 0.92), controlPoint: CGPoint(x: r * 0.06, y: -r * 0.48))
+        path.addLine(to: CGPoint(x: r * 0.98, y: -r * 0.34))
+        path.addQuadCurve(to: .zero, controlPoint: CGPoint(x: r * 0.46, y: -r * 0.1))
+        path.close()
+
+        for (i, blade) in bladeLayers.enumerated() {
+            blade.position = CGPoint(x: cx, y: cy)
+            blade.path = path.cgPath
+            blade.transform = bladeTransform(index: i, closed: isClosed, radius: r)
+        }
+        centerRing.position = CGPoint(x: cx, y: cy)
+        centerRing.path = UIBezierPath(ovalIn: CGRect(x: -18, y: -18, width: 36, height: 36)).cgPath
+        centerRing.opacity = isClosed ? 0.95 : 0
+    }
+
+    private func bladeTransform(index: Int, closed: Bool, radius: CGFloat) -> CATransform3D {
+        let angle = CGFloat(index) * (.pi / 4.0)
+        var t = CATransform3DIdentity
+        t = CATransform3DRotate(t, angle, 0, 0, 1)
+        if !closed {
+            t = CATransform3DTranslate(t, 0, -radius * 0.85, 0)
+            t = CATransform3DRotate(t, -0.26, 0, 0, 1)
+        }
+        return t
+    }
+
+    func openIris(animated: Bool) {
+        isClosed = false
+        let r = max(200, hypot(bounds.width, bounds.height) * 0.72)
+        applyTransforms(closed: false, radius: r, duration: animated ? 0.32 : 0)
+    }
+
+    func closeIris(animated: Bool) {
+        isClosed = true
+        let r = max(200, hypot(bounds.width, bounds.height) * 0.72)
+        applyTransforms(closed: true, radius: r, duration: animated ? 0.14 : 0)
+    }
+
+    func blinkShutter() {
+        closeIris(animated: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
+            self?.openIris(animated: true)
+        }
+    }
+
+    private func applyTransforms(closed: Bool, radius: CGFloat, duration: CFTimeInterval) {
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(duration)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0))
+        for (i, blade) in bladeLayers.enumerated() {
+            blade.transform = bladeTransform(index: i, closed: closed, radius: radius)
+            blade.opacity = closed ? 1.0 : 0.0
+        }
+        centerRing.opacity = closed ? 0.95 : 0.0
+        centerRing.transform = closed ? CATransform3DIdentity : CATransform3DMakeScale(1.5, 1.5, 1)
+        CATransaction.commit()
+    }
+}
+
+/// Tactile 2011 Zoom Ruler Dial shown while dragging horizontally or pinching zoom.
+private final class ZoomRulerDialView: UIView {
+    var minZoom: CGFloat = 0.5
+    var maxZoom: CGFloat = 6.0
+    private var currentZoom: CGFloat = 1.0
+
+    private let readout = UILabel()
+    private let rulerView = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor(red: 0.065, green: 0.045, blue: 0.032, alpha: 0.88)
+        layer.cornerRadius = 15
+        layer.borderWidth = 1
+        layer.borderColor = UIColor(red: 0.88, green: 0.76, blue: 0.64, alpha: 0.3).cgColor
+        clipsToBounds = true
+
+        readout.translatesAutoresizingMaskIntoConstraints = false
+        readout.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .heavy)
+        readout.textColor = UIColor(red: 0.96, green: 0.85, blue: 0.74, alpha: 1)
+        readout.textAlignment = .center
+        readout.text = "1.0×"
+        addSubview(readout)
+
+        rulerView.translatesAutoresizingMaskIntoConstraints = false
+        rulerView.backgroundColor = .clear
+        addSubview(rulerView)
+
+        NSLayoutConstraint.activate([
+            readout.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+            readout.centerXAnchor.constraint(equalTo: centerXAnchor),
+            rulerView.topAnchor.constraint(equalTo: readout.bottomAnchor, constant: 2),
+            rulerView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            rulerView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            rulerView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(zoom: CGFloat) {
+        currentZoom = zoom
+        readout.text = String(format: "%.1f×", zoom)
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let midX = rect.midX
+        let bottomY = rect.height - 6
+        let pxPerTenth: CGFloat = 7.5
+        let curTick = currentZoom * 10.0
+
+        for t in Int(round(minZoom * 10))...Int(round(maxZoom * 10)) {
+            let x = midX + (CGFloat(t) - curTick) * pxPerTenth
+            if x < 12 || x > rect.width - 12 { continue }
+            let major = (t == 5 || t == 10 || t == 20 || t == 30 || t == 40 || t == 50 || t == 60)
+            let h: CGFloat = major ? 13 : 7
+            ctx.setStrokeColor(UIColor(red: 1, green: 0.96, blue: 0.91, alpha: major ? 0.85 : 0.34).cgColor)
+            ctx.setLineWidth(major ? 1.8 : 1.1)
+            ctx.move(to: CGPoint(x: x, y: bottomY))
+            ctx.addLine(to: CGPoint(x: x, y: bottomY - h))
+            ctx.strokePath()
+        }
+
+        // Center caramel needle
+        ctx.setStrokeColor(UIColor(red: 0.89, green: 0.69, blue: 0.52, alpha: 1).cgColor)
+        ctx.setLineWidth(2.2)
+        ctx.move(to: CGPoint(x: midX, y: bottomY + 1))
+        ctx.addLine(to: CGPoint(x: midX, y: bottomY - 17))
+        ctx.strokePath()
+    }
+}
 
 private final class GlossyPillButton: UIButton {
     private let grad = CAGradientLayer()
     var isActive: Bool = false { didSet { updateStyle() } }
 
-    init(title: String?, symbol: String) {
+    init(title: String?, symbol: String?) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        layer.cornerRadius = 16
+        layer.cornerRadius = 15.5
         clipsToBounds = true
         layer.borderWidth = 1
         layer.insertSublayer(grad, at: 0)
 
-        let cfg = UIImage.SymbolConfiguration(pointSize: 12.5, weight: .bold)
-        setImage(UIImage(systemName: symbol, withConfiguration: cfg), for: .normal)
         tintColor = UIColor(red: 1.0, green: 0.98, blue: 0.95, alpha: 1)
         setTitleColor(UIColor(red: 1.0, green: 0.98, blue: 0.95, alpha: 1), for: .normal)
-        titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
+        titleLabel?.font = .systemFont(ofSize: 11.5, weight: .bold)
 
-        if let title {
-            setTitle(" \(title)", for: .normal)
-            contentEdgeInsets = UIEdgeInsets(top: 0, left: 11, bottom: 0, right: 11)
+        setLabel(title, symbol: symbol)
+        if title == nil {
+            widthAnchor.constraint(equalToConstant: 32).isActive = true
         } else {
-            widthAnchor.constraint(equalToConstant: 34).isActive = true
+            contentEdgeInsets = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
         }
-        heightAnchor.constraint(equalToConstant: 32).isActive = true
+        heightAnchor.constraint(equalToConstant: 31).isActive = true
         updateStyle()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func setLabel(_ text: String) {
-        setTitle(" \(text)", for: .normal)
+    func setLabel(_ text: String?, symbol: String?) {
+        if let symbol {
+            let cfg = UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)
+            setImage(UIImage(systemName: symbol, withConfiguration: cfg), for: .normal)
+        } else {
+            setImage(nil, for: .normal)
+        }
+        if let text {
+            setTitle(symbol != nil ? " \(text)" : text, for: .normal)
+        } else {
+            setTitle(nil, for: .normal)
+        }
     }
 
     override func layoutSubviews() {
@@ -1202,7 +1672,7 @@ private final class GridOverlayView: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        ctx.setStrokeColor(UIColor(red: 1.0, green: 0.96, blue: 0.91, alpha: 0.36).cgColor)
+        ctx.setStrokeColor(UIColor(red: 1.0, green: 0.96, blue: 0.91, alpha: 0.34).cgColor)
         ctx.setLineWidth(0.75)
         for i in 1...2 {
             let x = rect.width * CGFloat(i) / 3.0
@@ -1223,35 +1693,29 @@ private final class FocusReticleView: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        let color = UIColor(red: 0.91, green: 0.72, blue: 0.53, alpha: 1) // warm caramel gold
-        ctx.setStrokeColor(color.cgColor)
+        let gold = UIColor(red: 0.91, green: 0.72, blue: 0.53, alpha: 1).cgColor
+        ctx.setStrokeColor(gold)
         ctx.setLineWidth(1.8)
-        let box = rect.insetBy(dx: 1, dy: 1)
-        ctx.stroke(box)
-        let t: CGFloat = 6
-        let midX = box.midX, midY = box.midY
-        ctx.move(to: CGPoint(x: midX, y: box.minY)); ctx.addLine(to: CGPoint(x: midX, y: box.minY + t))
-        ctx.move(to: CGPoint(x: midX, y: box.maxY)); ctx.addLine(to: CGPoint(x: midX, y: box.maxY - t))
-        ctx.move(to: CGPoint(x: box.minX, y: midY)); ctx.addLine(to: CGPoint(x: box.minX + t, y: midY))
-        ctx.move(to: CGPoint(x: box.maxX, y: midY)); ctx.addLine(to: CGPoint(x: box.maxX - t, y: midY))
+        let inset = rect.insetBy(dx: 1.5, dy: 1.5)
+        ctx.stroke(inset)
+        let tick: CGFloat = 6
+        ctx.move(to: CGPoint(x: inset.midX, y: inset.minY)); ctx.addLine(to: CGPoint(x: inset.midX, y: inset.minY + tick))
+        ctx.move(to: CGPoint(x: inset.midX, y: inset.maxY)); ctx.addLine(to: CGPoint(x: inset.midX, y: inset.maxY - tick))
+        ctx.move(to: CGPoint(x: inset.minX, y: inset.midY)); ctx.addLine(to: CGPoint(x: inset.minX + tick, y: inset.midY))
+        ctx.move(to: CGPoint(x: inset.maxX, y: inset.midY)); ctx.addLine(to: CGPoint(x: inset.maxX - tick, y: inset.midY))
         ctx.strokePath()
     }
 
     func animate(at point: CGPoint) {
-        layer.removeAllAnimations()
         center = point
+        layer.removeAllAnimations()
         transform = CGAffineTransform(scaleX: 1.45, y: 1.45)
-        alpha = 0
-        UIView.animate(withDuration: 0.18, animations: {
+        alpha = 1
+        UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.4) {
             self.transform = .identity
-            self.alpha = 1
-        }) { _ in
-            UIView.animate(withDuration: 0.14, delay: 0.08, options: [.autoreverse], animations: {
-                self.alpha = 0.45
-            }) { _ in
-                UIView.animate(withDuration: 0.25, delay: 0.45, animations: {
-                    self.alpha = 0
-                })
+        } completion: { _ in
+            UIView.animate(withDuration: 0.28, delay: 0.55) {
+                self.alpha = 0
             }
         }
     }
