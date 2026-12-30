@@ -746,7 +746,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
         present(alert, animated: true)
     }
 
-    private static func bestCamera(for position: AVCaptureDevice.Position) -> (device: AVCaptureDevice, hasUltraWide: Bool, wideFactor: CGFloat)? {
+    private nonisolated static func bestCamera(for position: AVCaptureDevice.Position) -> (device: AVCaptureDevice, hasUltraWide: Bool, wideFactor: CGFloat)? {
         if position == .back {
             let types: [AVCaptureDevice.DeviceType] = [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera]
             let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .back)
@@ -756,7 +756,7 @@ final class RetrogramCameraViewController: UIViewController, AVCapturePhotoCaptu
                 return (dev, isMultiWide, wideFactor)
             }
         }
-        if let dev = AVCaptureDevice.default(.builtInWideAngleCamera, for: position, position: position) {
+        if let dev = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position) {
             return (dev, false, 1.0)
         }
         return nil
