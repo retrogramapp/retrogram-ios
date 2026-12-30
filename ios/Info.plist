@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.6</string>
+	<string>3.0</string>
 	<key>CFBundleVersion</key>
-	<string>8</string>
+	<string>9</string>
 	<key>CFBundleSupportedPlatforms</key>
 	<array>
 		<string>iPhoneOS</string>
@@ -58,15 +58,28 @@
 			</array>
 		</dict>
 	</dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.retrogram.ios</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>retrogram</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Retrogram lets you pick photos and 15-second videos to share.</string>
+	<string>Retrogram lets you pick photos and 15-second videos from your library and albums to share.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Retrogram saves photos you choose to keep in your library.</string>
+	<string>Retrogram saves photos and videos you choose to keep in your Photos library.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Retrogram lets you take photos and short videos to share.</string>
+	<string>Retrogram uses your camera so you can take photos and 15-second videos for posts and stories.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Retrogram uses your microphone when recording 15-second videos.</string>
+	<string>Retrogram uses your microphone when recording videos or voice messages.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Retrogram uses your location when you choose to tag where a photo was taken.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Retrogram can use Face ID to protect your private account and direct messages.</string>
 </dict>
 </plist>

@@ -1,39 +1,66 @@
-// Retrogram for iPhone (v2.6): native Swift shell loading https://retrogramapp.github.io/
-// Native iPhone 18 Pro / 16 Pro Max enhancements:
-//  - True native AVFoundation 2011 iOS 5 Retrogram Camera:
-//      * Full-bleed 9:16 default viewfinder with ZERO black borders (toggles 9:16 / 4:5 / 1:1)
-//      * Seamless 1:1-ish caramel-leather shutter button matching the bottom menu camera icon
-//      * Real 0.5x / 1x / 2x / 3x optical lenses + smooth draggable zoom ruler (0.5x -> 6x)
-//      * Mathematically symmetrical 8-blade mechanical aperture iris shutter
-//      * Always-visible Photo & Video icons flanking the 2011 sliding switch
-//      * Real latest iPhone Camera Roll photo thumbnail on bottom-left gallery button (PhotoKit)
-//      * Direct native save to iPhone Photos library (PhotoKit) for photos & 15s videos
-//  - Native PhotoKit Recents & Albums Gallery Picker (Tile #1 = Retrogram Camera + all iPhone Albums!)
-//  - Zero status-bar blur (native UIViewController status bar + instant html.native-ios injection)
-//  - Dynamic Light/Dark launch backing matching Retrogram's cream linen / charcoal surfaces
-//  - Clean iMessage-style keyboard (removes Safari's "< > Done" web toolbar on every focus)
-//  - AVAudioSession playback category so Music & Video audio plays automatically even with Silent Switch ON
-//  - Native GPS permission support, real haptic feedback, native iOS Share Sheet
+// Retrogram for iPhone (v3.0 — Future-Proof Native Engine):
+// Sideload ONCE and iterate over-the-air via https://retrogramapp.github.io/!
+// Built-in iOS 16+ Native Subsystems exposed to JS (window.__rgNative):
+//  1. Live Underlay AVFoundation Triple-Lens Camera Engine (0.5x/1x/2x/3x, smooth zoom, focus, flash/torch,
+//     HDR still capture, 15s MP4 video recording) rendered directly behind transparent WKWebView
+//     so 100% of Camera UI can be redesigned over-the-air with ZERO re-sideloads!
+//  2. Full Headless PhotoKit Bridge (list all iPhone Albums, paginated Recents/Album thumbnails,
+//     latest photo thumb, high-res JPEG/MP4 export, limited-library picker, direct Save to Photos)
+//     so Gallery & Album Picker UI can be redesigned over-the-air with ZERO re-sideloads!
+//  3. Standalone Native Camera & Gallery ViewControllers (kept for backward compatibility)
+//  4. Native AAC Voice Note Recorder + live mic metering (for DM voice messages)
+//  5. Native Local Notifications + Home Screen App Icon Badge counter (UserNotifications)
+//  6. Rich Native Share Sheet (text, URLs, AND image/video files via AirDrop/iMessage/etc.)
+//  7. Native GPS + Apple CLGeocoder place lookup (CoreLocation)
+//  8. Native Contacts Invite Picker (ContactsUI — zero full-contacts permission needed)
+//  9. Native Face ID / Touch ID Biometric Lock (LocalAuthentication)
+// 10. In-App Safari Sheet (SafariServices), Native Clipboard, Full Haptics Palette,
+//     Dynamic Status Bar, Screen Keep-Awake, Clean iMessage Keyboard, App Lifecycle & retrogram:// Deep Links!
 
 import UIKit
 import WebKit
 import AVFoundation
 import Photos
+import UserNotifications
+import CoreLocation
+import SafariServices
+import ContactsUI
+import LocalAuthentication
 import ObjectiveC.runtime
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
+    private weak var rootVC: WebViewController?
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
+        let vc = WebViewController()
+        self.rootVC = vc
+        UNUserNotificationCenter.current().delegate = vc
         let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = WebViewController()
+        window.rootViewController = vc
         window.makeKeyAndVisible()
         self.window = window
         return true
+    }
+
+    func application(_ app: UIApplication, open url: URL,
+                     options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+        rootVC?.handleDeepLink(url)
+        return true
+    }
+
+    func applicationWillEnterForeground(_ application: UIApplication) {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try? AVAudioSession.sharedInstance().setActive(true)
+        rootVC?.notifyLifecycle("foreground")
+    }
+
+    func applicationDidEnterBackground(_ application: UIApplication) {
+        rootVC?.notifyLifecycle("background")
     }
 }
 
@@ -63,16 +90,41 @@ final class CleanKeyboardWebView: WKWebView {
 }
 
 @MainActor
-final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
     private static let appURL = URL(string: "https://retrogramapp.github.io/")!
+    private var rootContainer: UIView!
+    private var underlayCameraView: UIView!
     private var webView: CleanKeyboardWebView!
     private var offlineOverlay: UIView?
+    private var pendingDeepLink: String?
+    private var currentStatusBarStyle: UIStatusBarStyle = .lightContent
+    private var underlayCamActive = false
 
+    // Modular Native Subsystems (all ready on demand, zero overhead when idle)
+    private lazy var underlayCamera = UnderlayCameraEngine(container: underlayCameraView)
+    private lazy var photoKitBridge = NativePhotoKitBridge()
+    private lazy var voiceRecorder = NativeVoiceRecorder()
+    private lazy var locationBridge = NativeLocationBridge()
+    private var contactPickerHelper: NativeContactPickerHelper?
+
+    // Full iOS Haptics Palette
     private let lightImpact = UIImpactFeedbackGenerator(style: .light)
     private let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
+    private let heavyImpact = UIImpactFeedbackGenerator(style: .heavy)
+    private let rigidImpact = UIImpactFeedbackGenerator(style: .rigid)
+    private let softImpact = UIImpactFeedbackGenerator(style: .soft)
+    private let selectionFeedback = UISelectionFeedbackGenerator()
     private let notifyFeedback = UINotificationFeedbackGenerator()
 
-    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+    private var adaptiveBg: UIColor {
+        UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.078, green: 0.078, blue: 0.082, alpha: 1) // #141415 charcoal
+                : UIColor(red: 0.925, green: 0.894, blue: 0.847, alpha: 1) // #ece4d8 cream linen
+        }
+    }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { currentStatusBarStyle }
 
     override func loadView() {
         let config = WKWebViewConfiguration()
@@ -80,14 +132,40 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(self, name: "retrogram")
-        let nativeInitScript = WKUserScript(
-            source: "document.documentElement.classList.add('native-ios');window.__rgNativeCamera=true;window.__rgNativeSavePhotos=true;window.__rgNativeGalleryPicker=true;",
+
+        let initJS = """
+        document.documentElement.classList.add('native-ios');
+        window.__rgNativeCamera=true;
+        window.__rgNativeSavePhotos=true;
+        window.__rgNativeGalleryPicker=true;
+        window.__rgNative={
+          version:'3.0',
+          build:'9',
+          capabilities:[
+            'underlayCamera','nativeCamera','photokit','nativeGallery','saveToPhotos',
+            'voiceRecorder','haptics','shareFiles','clipboard','localNotifications',
+            'badgeCount','location','contacts','biometrics','inAppBrowser',
+            'statusBar','keepAwake','deepLinks','lifecycle','reload'
+          ]
+        };
+        """
+        config.userContentController.addUserScript(WKUserScript(
+            source: initJS,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
-        )
-        config.userContentController.addUserScript(nativeInitScript)
+        ))
 
-        let webView = CleanKeyboardWebView(frame: .zero, configuration: config)
+        let container = UIView(frame: UIScreen.main.bounds)
+        container.backgroundColor = adaptiveBg
+
+        let camLayerHost = UIView(frame: container.bounds)
+        camLayerHost.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        camLayerHost.backgroundColor = .black
+        camLayerHost.isHidden = true
+        container.addSubview(camLayerHost)
+
+        let webView = CleanKeyboardWebView(frame: container.bounds, configuration: config)
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         webView.uiDelegate = self
         webView.navigationDelegate = self
         webView.scrollView.contentInsetAdjustmentBehavior = .never
@@ -95,24 +173,22 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         webView.scrollView.keyboardDismissMode = .interactive
         webView.allowsBackForwardNavigationGestures = true
         webView.hideKeyboardAccessoryBar()
-
-        let adaptiveBg = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.078, green: 0.078, blue: 0.082, alpha: 1) // #141415 charcoal
-                : UIColor(red: 0.925, green: 0.894, blue: 0.847, alpha: 1) // #ece4d8 cream linen
-        }
         webView.isOpaque = false
         webView.backgroundColor = adaptiveBg
         webView.scrollView.backgroundColor = adaptiveBg
+        container.addSubview(webView)
 
+        self.rootContainer = container
+        self.underlayCameraView = camLayerHost
         self.webView = webView
-        view = webView
+        self.view = container
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         lightImpact.prepare()
         mediumImpact.prepare()
+        selectionFeedback.prepare()
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleKeyboardWillShow),
@@ -120,6 +196,11 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
             object: nil
         )
         loadApp()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if underlayCamActive { underlayCamera.updateLayoutIfNeeded() }
     }
 
     @objc private func handleKeyboardWillShow() {
@@ -133,56 +214,457 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         webView.load(req)
     }
 
-    // MARK: Native Bridge (window.webkit.messageHandlers.retrogram.postMessage)
+    func handleDeepLink(_ url: URL) {
+        let str = url.absoluteString
+        pendingDeepLink = str
+        dispatchEvent(jsName: "__rgDeepLink", payload: ["url": str])
+    }
+
+    func notifyLifecycle(_ state: String) {
+        dispatchEvent(jsName: "__rgAppLifecycle", payload: ["state": state])
+    }
+
+    // MARK: - UNUserNotificationCenterDelegate
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification,
+                                            withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound, .badge])
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping () -> Void) {
+        let urlStr = response.notification.request.content.userInfo["url"] as? String
+        Task { @MainActor [weak self] in
+            if let urlStr, !urlStr.isEmpty {
+                self?.dispatchEvent(jsName: "__rgDeepLink", payload: ["url": urlStr])
+            }
+            completionHandler()
+        }
+    }
+
+    // MARK: - Unified Async Request/Response Native Bridge
+
+    private func resolveRequest(_ reqId: String?, _ payload: [String: Any]) {
+        guard let reqId, !reqId.isEmpty else { return }
+        let wrapper: [String: Any] = ["reqId": reqId, "result": payload]
+        guard let data = try? JSONSerialization.data(withJSONObject: wrapper),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.__rgNativeResolve && window.__rgNativeResolve(\(json));")
+    }
+
+    private func dispatchEvent(jsName: String, payload: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.\(jsName) && window.\(jsName)(\(json));")
+    }
+
+    private func setWebViewTransparent(_ transparent: Bool) {
+        if transparent {
+            underlayCameraView.isHidden = false
+            rootContainer.backgroundColor = .black
+            webView.backgroundColor = .clear
+            webView.scrollView.backgroundColor = .clear
+        } else {
+            underlayCameraView.isHidden = true
+            rootContainer.backgroundColor = adaptiveBg
+            webView.backgroundColor = adaptiveBg
+            webView.scrollView.backgroundColor = adaptiveBg
+        }
+    }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any],
               let type = body["type"] as? String else { return }
+        let reqId = body["reqId"] as? String
 
-        if type == "haptic" {
+        switch type {
+        // ---- 1. Haptics ----
+        case "haptic":
             let style = (body["style"] as? String) ?? "light"
             switch style {
-            case "medium":
-                mediumImpact.impactOccurred()
-                mediumImpact.prepare()
-            case "success":
-                notifyFeedback.notificationOccurred(.success)
-                notifyFeedback.prepare()
-            default:
-                lightImpact.impactOccurred()
-                lightImpact.prepare()
+            case "medium": mediumImpact.impactOccurred(); mediumImpact.prepare()
+            case "heavy": heavyImpact.impactOccurred(); heavyImpact.prepare()
+            case "rigid": rigidImpact.impactOccurred(); rigidImpact.prepare()
+            case "soft": softImpact.impactOccurred(); softImpact.prepare()
+            case "selection": selectionFeedback.selectionChanged(); selectionFeedback.prepare()
+            case "success": notifyFeedback.notificationOccurred(.success); notifyFeedback.prepare()
+            case "warning": notifyFeedback.notificationOccurred(.warning); notifyFeedback.prepare()
+            case "error": notifyFeedback.notificationOccurred(.error); notifyFeedback.prepare()
+            default: lightImpact.impactOccurred(); lightImpact.prepare()
             }
-        } else if type == "share" {
+            resolveRequest(reqId, ["ok": true])
+
+        // ---- 2. Rich Native Share Sheet (Text, URLs, AND Image/Video Files!) ----
+        case "share":
             var items: [Any] = []
+            var tempURLs: [URL] = []
             if let title = body["title"] as? String, !title.isEmpty { items.append(title) }
+            if let text = body["text"] as? String, !text.isEmpty { items.append(text) }
             if let urlStr = body["url"] as? String, let url = URL(string: urlStr) { items.append(url) }
-            guard !items.isEmpty else { return }
+            if let imgB64 = body["imageBase64"] as? String, let d = Data(base64Encoded: imgB64), let img = UIImage(data: d) {
+                items.append(img)
+            }
+            if let vidB64 = body["videoBase64"] as? String, let d = Data(base64Encoded: vidB64) {
+                let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("rg-share-\(UUID().uuidString).mp4")
+                if (try? d.write(to: tmp)) != nil {
+                    items.append(tmp)
+                    tempURLs.append(tmp)
+                }
+            }
+            guard !items.isEmpty else { resolveRequest(reqId, ["ok": false]); return }
             let vc = UIActivityViewController(activityItems: items, applicationActivities: nil)
+            vc.completionWithItemsHandler = { [weak self] _, completed, _, _ in
+                for u in tempURLs { try? FileManager.default.removeItem(at: u) }
+                Task { @MainActor in self?.resolveRequest(reqId, ["ok": completed]) }
+            }
             vc.popoverPresentationController?.sourceView = view
             present(vc, animated: true)
-        } else if type == "openCamera" {
+
+        // ---- 3. Standalone Native Camera & Gallery VCs (backward-compatible) ----
+        case "openCamera":
             let allowVideo = (body["allowVideo"] as? Bool) ?? true
             let defaultAspect = (body["defaultAspect"] as? String) ?? "9:16"
             presentNativeCamera(allowVideo: allowVideo, defaultAspect: defaultAspect)
-        } else if type == "openGalleryPicker" {
+
+        case "openGalleryPicker":
             let allowMulti = (body["allowMulti"] as? Bool) ?? true
             presentNativeGalleryPicker(allowMulti: allowMulti)
-        } else if type == "saveToPhotos" {
+
+        // ---- 4. Save Directly to Photos Library ----
+        case "saveToPhotos":
             let kind = (body["kind"] as? String) ?? "image"
             let b64 = (body["data"] as? String) ?? ""
-            saveBase64ToPhotos(kind: kind, base64: b64)
+            saveBase64ToPhotos(kind: kind, base64: b64, reqId: reqId)
+
+        // ---- 5. Live Underlay AVFoundation Camera Engine (OTA Camera UI!) ----
+        case "camStart":
+            let posStr = (body["position"] as? String) ?? "back"
+            let videoMode = (body["videoMode"] as? Bool) ?? false
+            let flashStr = (body["flash"] as? String) ?? "auto"
+            underlayCamActive = true
+            setWebViewTransparent(true)
+            underlayCamera.start(position: posStr == "front" ? .front : .back, videoMode: videoMode, flash: flashStr) { [weak self] info in
+                if (info["ok"] as? Bool) != true {
+                    self?.underlayCamActive = false
+                    self?.setWebViewTransparent(false)
+                }
+                self?.resolveRequest(reqId, info)
+            }
+
+        case "camSetFrame":
+            let x = CGFloat((body["x"] as? Double) ?? 0)
+            let y = CGFloat((body["y"] as? Double) ?? 0)
+            let w = CGFloat((body["width"] as? Double) ?? Double(view.bounds.width))
+            let h = CGFloat((body["height"] as? Double) ?? Double(view.bounds.height))
+            let r = CGFloat((body["radius"] as? Double) ?? 0)
+            let bottomOnly = (body["bottomOnly"] as? Bool) ?? false
+            underlayCamera.setFrame(CGRect(x: x, y: y, width: w, height: h), cornerRadius: r, bottomOnly: bottomOnly)
+            resolveRequest(reqId, ["ok": true])
+
+        case "camFlip":
+            let videoMode = (body["videoMode"] as? Bool) ?? false
+            underlayCamera.flip(videoMode: videoMode) { [weak self] info in
+                self?.resolveRequest(reqId, info)
+            }
+
+        case "camSetMode":
+            let videoMode = (body["videoMode"] as? Bool) ?? false
+            underlayCamera.setVideoMode(videoMode) { [weak self] info in
+                self?.resolveRequest(reqId, info)
+            }
+
+        case "camZoom":
+            let z = CGFloat((body["zoom"] as? Double) ?? 1.0)
+            let animated = (body["animated"] as? Bool) ?? false
+            let actual = underlayCamera.setDisplayZoom(z, animated: animated)
+            resolveRequest(reqId, ["ok": true, "zoom": Double(actual)])
+
+        case "camFlash":
+            let mode = (body["mode"] as? String) ?? "auto"
+            underlayCamera.setFlash(mode)
+            resolveRequest(reqId, ["ok": true])
+
+        case "camTorch":
+            let on = (body["on"] as? Bool) ?? false
+            underlayCamera.setTorch(on)
+            resolveRequest(reqId, ["ok": true])
+
+        case "camFocus":
+            let nx = CGFloat((body["x"] as? Double) ?? 0.5)
+            let ny = CGFloat((body["y"] as? Double) ?? 0.5)
+            underlayCamera.focus(normalizedPoint: CGPoint(x: nx, y: ny))
+            resolveRequest(reqId, ["ok": true])
+
+        case "camSnap":
+            let aspect = (body["aspect"] as? String) ?? "9:16"
+            underlayCamera.snap(aspect: aspect) { [weak self] res in
+                self?.resolveRequest(reqId, res)
+            }
+
+        case "camRecStart":
+            let maxDur = (body["maxDuration"] as? Double) ?? 15.0
+            underlayCamera.startRecording(maxDuration: maxDur) { [weak self] started in
+                self?.resolveRequest(reqId, started)
+            } onFinished: { [weak self] finished in
+                self?.dispatchEvent(jsName: "__rgNativeCamVideoDone", payload: finished)
+            }
+
+        case "camRecStop":
+            underlayCamera.stopRecording()
+            resolveRequest(reqId, ["ok": true])
+
+        case "camStop":
+            if underlayCamActive { underlayCamera.stop() }
+            underlayCamActive = false
+            setWebViewTransparent(false)
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try? AVAudioSession.sharedInstance().setActive(true)
+            resolveRequest(reqId, ["ok": true])
+
+        // ---- 6. Full Headless PhotoKit Bridge (OTA Gallery & Albums UI!) ----
+        case "photosAuthStatus":
+            resolveRequest(reqId, ["status": photoKitBridge.authStatusString()])
+
+        case "photosRequestAuth":
+            photoKitBridge.requestAuth { [weak self] status in
+                self?.resolveRequest(reqId, ["status": status])
+            }
+
+        case "photosLatestThumb":
+            photoKitBridge.fetchLatestThumb { [weak self] dataUrl in
+                self?.resolveRequest(reqId, ["ok": dataUrl != nil, "dataUrl": dataUrl ?? ""])
+            }
+
+        case "photosListAlbums":
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let res = await self.photoKitBridge.listAlbums()
+                self.resolveRequest(reqId, res)
+            }
+
+        case "photosGetAssets":
+            let albumId = body["albumId"] as? String
+            let offset = (body["offset"] as? Int) ?? 0
+            let limit = min(60, max(1, (body["limit"] as? Int) ?? 30))
+            let mediaType = (body["mediaType"] as? String) ?? "all"
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let res = await self.photoKitBridge.getAssets(albumId: albumId, offset: offset, limit: limit, mediaType: mediaType)
+                self.resolveRequest(reqId, res)
+            }
+
+        case "photosExportAsset":
+            let assetId = (body["assetId"] as? String) ?? ""
+            let maxEdge = CGFloat((body["maxEdge"] as? Double) ?? 1440.0)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let res = await self.photoKitBridge.exportAsset(assetId: assetId, maxEdge: maxEdge)
+                self.resolveRequest(reqId, res)
+            }
+
+        case "photosPresentLimitedPicker":
+            PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: self)
+            resolveRequest(reqId, ["ok": true])
+
+        // ---- 7. Native Voice Note Recorder (DM Audio Messages!) ----
+        case "voiceStart":
+            voiceRecorder.start { [weak self] res in self?.resolveRequest(reqId, res) }
+
+        case "voiceMeter":
+            resolveRequest(reqId, voiceRecorder.currentMeter())
+
+        case "voiceStop":
+            let res = voiceRecorder.stop()
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try? AVAudioSession.sharedInstance().setActive(true)
+            resolveRequest(reqId, res)
+
+        case "voiceCancel":
+            voiceRecorder.cancel()
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try? AVAudioSession.sharedInstance().setActive(true)
+            resolveRequest(reqId, ["ok": true])
+
+        // ---- 8. Native Local Notifications & App Icon Badge ----
+        case "notifStatus":
+            UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+                let st: String
+                switch settings.authorizationStatus {
+                case .authorized, .provisional, .ephemeral: st = "authorized"
+                case .denied: st = "denied"
+                default: st = "notDetermined"
+                }
+                Task { @MainActor in self?.resolveRequest(reqId, ["status": st]) }
+            }
+
+        case "notifRequest":
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { [weak self] granted, err in
+                Task { @MainActor in
+                    self?.resolveRequest(reqId, ["granted": granted, "error": err?.localizedDescription ?? ""])
+                }
+            }
+
+        case "notifyLocal":
+            let id = (body["id"] as? String) ?? UUID().uuidString
+            let title = (body["title"] as? String) ?? "Retrogram"
+            let subtitle = (body["subtitle"] as? String) ?? ""
+            let msgBody = (body["body"] as? String) ?? ""
+            let url = (body["url"] as? String) ?? ""
+            let delay = max(0.1, (body["delaySeconds"] as? Double) ?? 0.2)
+            let content = UNMutableNotificationContent()
+            content.title = title
+            if !subtitle.isEmpty { content.subtitle = subtitle }
+            content.body = msgBody
+            content.sound = .default
+            if !url.isEmpty { content.userInfo = ["url": url] }
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
+            let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
+            UNUserNotificationCenter.current().add(request) { [weak self] err in
+                Task { @MainActor in
+                    self?.resolveRequest(reqId, ["ok": err == nil, "error": err?.localizedDescription ?? ""])
+                }
+            }
+
+        case "setBadgeCount":
+            let count = max(0, (body["count"] as? Int) ?? 0)
+            if #available(iOS 17.0, *) {
+                UNUserNotificationCenter.current().setBadgeCount(count) { [weak self] err in
+                    Task { @MainActor in self?.resolveRequest(reqId, ["ok": err == nil]) }
+                }
+            } else {
+                UIApplication.shared.applicationIconBadgeNumber = count
+                resolveRequest(reqId, ["ok": true])
+            }
+
+        // ---- 9. Native GPS + Apple CLGeocoder ----
+        case "getLocation":
+            locationBridge.fetchCurrentLocation { [weak self] res in
+                self?.resolveRequest(reqId, res)
+            }
+
+        // ---- 10. Native Contacts Picker ----
+        case "pickContact":
+            let helper = NativeContactPickerHelper { [weak self] res in
+                self?.contactPickerHelper = nil
+                self?.resolveRequest(reqId, res)
+            }
+            self.contactPickerHelper = helper
+            helper.present(from: self)
+
+        // ---- 11. Face ID / Touch ID Biometrics ----
+        case "biometricAuth":
+            let reason = (body["reason"] as? String) ?? "Unlock Retrogram"
+            let ctx = LAContext()
+            var authErr: NSError?
+            let biometryName: String
+            if ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authErr) {
+                switch ctx.biometryType {
+                case .faceID: biometryName = "faceID"
+                case .touchID: biometryName = "touchID"
+                default: biometryName = "passcode"
+                }
+                ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { [weak self] ok, err in
+                    Task { @MainActor in
+                        self?.resolveRequest(reqId, [
+                            "ok": ok,
+                            "biometryType": biometryName,
+                            "error": err?.localizedDescription ?? "",
+                        ])
+                    }
+                }
+            } else {
+                resolveRequest(reqId, ["ok": false, "error": authErr?.localizedDescription ?? "Biometrics unavailable"])
+            }
+
+        // ---- 12. Clipboard, In-App Safari, Settings, Device & App Controls ----
+        case "copyText":
+            if let t = body["text"] as? String { UIPasteboard.general.string = t }
+            resolveRequest(reqId, ["ok": true])
+
+        case "copyImage":
+            if let b64 = body["data"] as? String, let d = Data(base64Encoded: b64), let img = UIImage(data: d) {
+                UIPasteboard.general.image = img
+                resolveRequest(reqId, ["ok": true])
+            } else {
+                resolveRequest(reqId, ["ok": false])
+            }
+
+        case "readClipboard":
+            resolveRequest(reqId, ["text": UIPasteboard.general.string ?? ""])
+
+        case "openBrowser":
+            if let urlStr = body["url"] as? String, let url = URL(string: urlStr),
+               (url.scheme == "http" || url.scheme == "https") {
+                let sf = SFSafariViewController(url: url)
+                sf.preferredControlTintColor = UIColor(red: 0.627, green: 0.443, blue: 0.333, alpha: 1)
+                present(sf, animated: true)
+                resolveRequest(reqId, ["ok": true])
+            } else {
+                resolveRequest(reqId, ["ok": false])
+            }
+
+        case "openSettings":
+            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            resolveRequest(reqId, ["ok": true])
+
+        case "setStatusBar":
+            let st = (body["style"] as? String) ?? "light"
+            currentStatusBarStyle = (st == "dark") ? .darkContent : .lightContent
+            setNeedsStatusBarAppearanceUpdate()
+            resolveRequest(reqId, ["ok": true])
+
+        case "setKeepAwake":
+            UIApplication.shared.isIdleTimerDisabled = (body["on"] as? Bool) ?? false
+            resolveRequest(reqId, ["ok": true])
+
+        case "setSwipeBack":
+            webView.allowsBackForwardNavigationGestures = (body["enabled"] as? Bool) ?? true
+            resolveRequest(reqId, ["ok": true])
+
+        case "getDeviceInfo":
+            let info: [String: Any] = [
+                "version": "3.0",
+                "build": "9",
+                "systemVersion": UIDevice.current.systemVersion,
+                "model": UIDevice.current.model,
+                "screenWidth": Double(UIScreen.main.bounds.width),
+                "screenHeight": Double(UIScreen.main.bounds.height),
+                "screenScale": Double(UIScreen.main.scale),
+                "safeTop": Double(view.safeAreaInsets.top),
+                "safeBottom": Double(view.safeAreaInsets.bottom),
+                "pendingDeepLink": pendingDeepLink ?? "",
+            ]
+            pendingDeepLink = nil
+            resolveRequest(reqId, info)
+
+        case "reloadApp":
+            let clearCache = (body["clearCache"] as? Bool) ?? false
+            if clearCache {
+                let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeOfflineWebApplicationCache]
+                WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast) { [weak self] in
+                    Task { @MainActor in self?.loadApp() }
+                }
+            } else {
+                loadApp()
+            }
+            resolveRequest(reqId, ["ok": true])
+
+        default:
+            resolveRequest(reqId, ["ok": false, "error": "Unknown native command: \(type)"])
         }
     }
 
-    private func saveBase64ToPhotos(kind: String, base64: String) {
+    private func saveBase64ToPhotos(kind: String, base64: String, reqId: String? = nil) {
         guard let rawData = Data(base64Encoded: base64), !rawData.isEmpty else {
-            deliverSaveResult(["ok": false, "error": "Invalid media data."])
+            deliverSaveResult(["ok": false, "error": "Invalid media data."], reqId: reqId)
             return
         }
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
             guard status == .authorized || status == .limited else {
                 Task { @MainActor in
-                    self?.deliverSaveResult(["ok": false, "error": "Allow Photos access in iPhone Settings to save."])
+                    self?.deliverSaveResult(["ok": false, "error": "Allow Photos access in iPhone Settings to save."], reqId: reqId)
                 }
                 return
             }
@@ -192,7 +674,7 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
                     try rawData.write(to: tmpURL)
                 } catch {
                     Task { @MainActor in
-                        self?.deliverSaveResult(["ok": false, "error": "Could not prepare video file."])
+                        self?.deliverSaveResult(["ok": false, "error": "Could not prepare video file."], reqId: reqId)
                     }
                     return
                 }
@@ -203,9 +685,9 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
                     Task { @MainActor in
                         if success {
                             self?.notifyFeedback.notificationOccurred(.success)
-                            self?.deliverSaveResult(["ok": true])
+                            self?.deliverSaveResult(["ok": true], reqId: reqId)
                         } else {
-                            self?.deliverSaveResult(["ok": false, "error": err?.localizedDescription ?? "Could not save video."])
+                            self?.deliverSaveResult(["ok": false, "error": err?.localizedDescription ?? "Could not save video."], reqId: reqId)
                         }
                     }
                 }
@@ -217,9 +699,9 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
                     Task { @MainActor in
                         if success {
                             self?.notifyFeedback.notificationOccurred(.success)
-                            self?.deliverSaveResult(["ok": true])
+                            self?.deliverSaveResult(["ok": true], reqId: reqId)
                         } else {
-                            self?.deliverSaveResult(["ok": false, "error": err?.localizedDescription ?? "Could not save photo."])
+                            self?.deliverSaveResult(["ok": false, "error": err?.localizedDescription ?? "Could not save photo."], reqId: reqId)
                         }
                     }
                 }
@@ -227,7 +709,8 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         }
     }
 
-    private func deliverSaveResult(_ payload: [String: Any]) {
+    private func deliverSaveResult(_ payload: [String: Any], reqId: String? = nil) {
+        resolveRequest(reqId, payload)
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
         webView.evaluateJavaScript("window.__rgNativeSaveResult && window.__rgNativeSaveResult(\(json));")
@@ -2567,6 +3050,830 @@ private final class GalleryMediaCell: UICollectionViewCell {
             badgeLabel.layer.borderColor = UIColor(white: 1, alpha: 0.8).cgColor
         } else {
             badgeLabel.isHidden = true
+        }
+    }
+}
+
+// =========================================================================
+// MARK: - v3.0 Shared Concurrency Helper
+// =========================================================================
+
+private final class SafeResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if done { return false }
+        done = true
+        return true
+    }
+}
+
+// =========================================================================
+// MARK: - v3.0 Live Underlay AVFoundation Camera Engine (OTA Camera UI!)
+// Renders real 60fps Apple multi-lens preview behind transparent WKWebView!
+// =========================================================================
+
+@MainActor
+private final class UnderlayCameraEngine: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFileOutputRecordingDelegate {
+    private weak var container: UIView?
+    private let previewHost = UIView()
+    private let previewLayer = AVCaptureVideoPreviewLayer()
+    private let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "retrogram.underlay.camera")
+    private let photoOutput = AVCapturePhotoOutput()
+    private let movieOutput = AVCaptureMovieFileOutput()
+
+    private var videoInput: AVCaptureDeviceInput?
+    private var audioInput: AVCaptureDeviceInput?
+    private var position: AVCaptureDevice.Position = .back
+    private var flashMode: AVCaptureDevice.FlashMode = .auto
+    private var isVideoMode = false
+    private var hasUltraWide = false
+    private var wideZoomFactor: CGFloat = 1.0
+    private var currentDisplayZoom: CGFloat = 1.0
+    private var customFrame: CGRect?
+
+    private var pendingSnapAspect = "9:16"
+    private var pendingSnapCompletion: (([String: Any]) -> Void)?
+    private var pendingVideoCompletion: (([String: Any]) -> Void)?
+
+    init(container: UIView) {
+        self.container = container
+        super.init()
+        previewHost.backgroundColor = .black
+        previewHost.clipsToBounds = true
+        previewLayer.session = session
+        previewLayer.videoGravity = .resizeAspectFill
+        previewHost.layer.addSublayer(previewLayer)
+        container.addSubview(previewHost)
+    }
+
+    func updateLayoutIfNeeded() {
+        guard let container else { return }
+        previewHost.frame = customFrame ?? container.bounds
+        previewLayer.frame = previewHost.bounds
+    }
+
+    func setFrame(_ rect: CGRect, cornerRadius: CGFloat, bottomOnly: Bool) {
+        customFrame = rect
+        previewHost.frame = rect
+        previewHost.layer.cornerRadius = cornerRadius
+        previewHost.layer.maskedCorners = bottomOnly
+            ? [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            : [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        previewLayer.frame = previewHost.bounds
+    }
+
+    func start(position: AVCaptureDevice.Position, videoMode: Bool, flash: String, completion: @escaping ([String: Any]) -> Void) {
+        self.position = position
+        self.isVideoMode = videoMode
+        setFlash(flash)
+        updateLayoutIfNeeded()
+
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            configure(position: position, videoMode: videoMode, completion: completion)
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if granted { self.configure(position: position, videoMode: videoMode, completion: completion) }
+                    else { completion(["ok": false, "error": "Camera permission denied"]) }
+                }
+            }
+        default:
+            completion(["ok": false, "error": "Camera permission denied"])
+        }
+    }
+
+    func flip(videoMode: Bool, completion: @escaping ([String: Any]) -> Void) {
+        let nextPos: AVCaptureDevice.Position = (position == .back) ? .front : .back
+        configure(position: nextPos, videoMode: videoMode, completion: completion)
+    }
+
+    func setVideoMode(_ videoMode: Bool, completion: @escaping ([String: Any]) -> Void) {
+        if videoMode == isVideoMode && session.isRunning {
+            completion(["ok": true, "hasUltraWide": hasUltraWide, "minZoom": hasUltraWide ? 0.5 : 1.0, "maxZoom": 6.0, "position": position == .front ? "front" : "back"])
+            return
+        }
+        configure(position: position, videoMode: videoMode, completion: completion)
+    }
+
+    func setFlash(_ mode: String) {
+        switch mode {
+        case "on": flashMode = .on
+        case "off": flashMode = .off
+        default: flashMode = .auto
+        }
+    }
+
+    func setTorch(_ on: Bool) {
+        guard position == .back, let dev = videoInput?.device, dev.hasTorch else { return }
+        try? dev.lockForConfiguration()
+        dev.torchMode = on ? .on : .off
+        dev.unlockForConfiguration()
+    }
+
+    @discardableResult
+    func setDisplayZoom(_ displayZoom: CGFloat, animated: Bool) -> CGFloat {
+        guard let dev = videoInput?.device else { return 1.0 }
+        let minDisplay: CGFloat = hasUltraWide ? 0.5 : 1.0
+        let clamped = max(minDisplay, min(6.0, displayZoom))
+        let hw = max(1.0, min(dev.activeFormat.videoMaxZoomFactor, clamped * wideZoomFactor))
+        currentDisplayZoom = hw / wideZoomFactor
+        try? dev.lockForConfiguration()
+        dev.cancelVideoZoomRamp()
+        if animated { dev.ramp(toVideoZoomFactor: hw, withRate: 8.5) }
+        else { dev.videoZoomFactor = hw }
+        dev.unlockForConfiguration()
+        return currentDisplayZoom
+    }
+
+    func focus(normalizedPoint: CGPoint) {
+        let layerPt = CGPoint(x: normalizedPoint.x * previewLayer.bounds.width, y: normalizedPoint.y * previewLayer.bounds.height)
+        let devPt = previewLayer.captureDevicePointConverted(fromLayerPoint: layerPt)
+        guard let dev = videoInput?.device else { return }
+        try? dev.lockForConfiguration()
+        if dev.isFocusPointOfInterestSupported {
+            dev.focusPointOfInterest = devPt
+            dev.focusMode = .continuousAutoFocus
+        }
+        if dev.isExposurePointOfInterestSupported {
+            dev.exposurePointOfInterest = devPt
+            dev.exposureMode = .continuousAutoExposure
+        }
+        dev.unlockForConfiguration()
+    }
+
+    func snap(aspect: String, completion: @escaping ([String: Any]) -> Void) {
+        guard session.isRunning else { completion(["ok": false, "error": "Camera not running"]); return }
+        pendingSnapAspect = aspect
+        pendingSnapCompletion = completion
+        let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+        if position == .back, photoOutput.supportedFlashModes.contains(flashMode) {
+            settings.flashMode = flashMode
+        }
+        photoOutput.capturePhoto(with: settings, delegate: self)
+    }
+
+    func startRecording(maxDuration: Double, completion: @escaping ([String: Any]) -> Void, onFinished: @escaping ([String: Any]) -> Void) {
+        guard session.isRunning, !movieOutput.isRecording else {
+            completion(["ok": false, "error": "Camera busy"])
+            return
+        }
+        if flashMode == .on { setTorch(true) }
+        let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("rg-ucam-\(UUID().uuidString).mp4")
+        try? FileManager.default.removeItem(at: outURL)
+        movieOutput.maxRecordedDuration = CMTime(seconds: min(60.0, max(3.0, maxDuration)), preferredTimescale: 600)
+        pendingVideoCompletion = onFinished
+        movieOutput.startRecording(to: outURL, recordingDelegate: self)
+        completion(["ok": true])
+    }
+
+    func stopRecording() {
+        setTorch(false)
+        if movieOutput.isRecording { movieOutput.stopRecording() }
+    }
+
+    func stop() {
+        setTorch(false)
+        if movieOutput.isRecording { movieOutput.stopRecording() }
+        customFrame = nil
+        let sess = session
+        sessionQueue.async {
+            if sess.isRunning { sess.stopRunning() }
+        }
+    }
+
+    private nonisolated static func bestDevice(for pos: AVCaptureDevice.Position) -> (AVCaptureDevice, Bool, CGFloat)? {
+        if pos == .back {
+            let types: [AVCaptureDevice.DeviceType] = [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera]
+            let disc = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .back)
+            if let dev = disc.devices.first {
+                let uw = dev.deviceType == .builtInTripleCamera || dev.deviceType == .builtInDualWideCamera
+                let wf: CGFloat = uw ? CGFloat(dev.virtualDeviceSwitchOverVideoZoomFactors.first?.doubleValue ?? 2.0) : 1.0
+                return (dev, uw, wf)
+            }
+        }
+        if let dev = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: pos) {
+            return (dev, false, 1.0)
+        }
+        return nil
+    }
+
+    private func configure(position: AVCaptureDevice.Position, videoMode: Bool, completion: @escaping ([String: Any]) -> Void) {
+        self.position = position
+        self.isVideoMode = videoMode
+        let sess = session
+        let pOut = photoOutput
+        let mOut = movieOutput
+        let oldV = videoInput
+        let oldA = audioInput
+
+        sessionQueue.async {
+            sess.beginConfiguration()
+            sess.sessionPreset = videoMode ? .hd1280x720 : .photo
+            if let oldV { sess.removeInput(oldV) }
+            if let oldA { sess.removeInput(oldA) }
+
+            var newV: AVCaptureDeviceInput?
+            var newA: AVCaptureDeviceInput?
+            var uw = false
+            var wf: CGFloat = 1.0
+
+            if let pick = Self.bestDevice(for: position),
+               let vIn = try? AVCaptureDeviceInput(device: pick.0),
+               sess.canAddInput(vIn) {
+                sess.addInput(vIn)
+                newV = vIn
+                uw = pick.1
+                wf = pick.2
+                try? pick.0.lockForConfiguration()
+                pick.0.videoZoomFactor = min(pick.0.activeFormat.videoMaxZoomFactor, wf)
+                pick.0.unlockForConfiguration()
+            }
+            if videoMode,
+               let mic = AVCaptureDevice.default(for: .audio),
+               let aIn = try? AVCaptureDeviceInput(device: mic),
+               sess.canAddInput(aIn) {
+                sess.addInput(aIn)
+                newA = aIn
+            }
+            if !sess.outputs.contains(pOut), sess.canAddOutput(pOut) {
+                sess.addOutput(pOut)
+                pOut.isHighResolutionCaptureEnabled = true
+            }
+            if !sess.outputs.contains(mOut), sess.canAddOutput(mOut) {
+                sess.addOutput(mOut)
+                mOut.maxRecordedDuration = CMTime(seconds: 15.0, preferredTimescale: 600)
+            }
+            sess.commitConfiguration()
+            if !sess.isRunning { sess.startRunning() }
+
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.videoInput = newV
+                self.audioInput = newA
+                self.hasUltraWide = uw
+                self.wideZoomFactor = wf
+                self.currentDisplayZoom = 1.0
+                self.updateLayoutIfNeeded()
+                completion([
+                    "ok": newV != nil,
+                    "hasUltraWide": uw,
+                    "minZoom": uw ? 0.5 : 1.0,
+                    "maxZoom": 6.0,
+                    "position": position == .front ? "front" : "back",
+                ])
+            }
+        }
+    }
+
+    nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        let raw = photo.fileDataRepresentation()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let cb = self.pendingSnapCompletion
+            self.pendingSnapCompletion = nil
+            guard error == nil, let raw, let img = UIImage(data: raw) else {
+                cb?(["ok": false, "error": "Capture failed"])
+                return
+            }
+            let outImg = Self.renderPhoto(img, mirror: self.position == .front, aspect: self.pendingSnapAspect)
+            guard let jpg = outImg.jpegData(compressionQuality: 0.88) else {
+                cb?(["ok": false, "error": "JPEG encode failed"])
+                return
+            }
+            cb?([
+                "ok": true,
+                "kind": "image",
+                "mime": "image/jpeg",
+                "aspect": self.pendingSnapAspect,
+                "data": jpg.base64EncodedString(),
+            ])
+        }
+    }
+
+    nonisolated func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL,
+                                from connections: [AVCaptureConnection], error: Error?) {
+        let data = try? Data(contentsOf: outputFileURL)
+        try? FileManager.default.removeItem(at: outputFileURL)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let cb = self.pendingVideoCompletion
+            self.pendingVideoCompletion = nil
+            if let data, data.count > 2048 {
+                cb?(["ok": true, "kind": "video", "mime": "video/mp4", "data": data.base64EncodedString()])
+            } else {
+                cb?(["ok": false, "error": error?.localizedDescription ?? "Recording too short"])
+            }
+        }
+    }
+
+    private static func renderPhoto(_ image: UIImage, mirror: Bool, aspect: String) -> UIImage {
+        let srcW = max(1, image.size.width)
+        let srcH = max(1, image.size.height)
+        let srcAr = srcW / srcH
+        let targetAr: CGFloat? = (aspect == "9:16") ? (9.0 / 16.0) : (aspect == "4:5") ? 0.8 : (aspect == "1:1") ? 1.0 : nil
+        let outW: CGFloat
+        let outH: CGFloat
+        if let tAr = targetAr {
+            if tAr >= 1.0 { outW = 1440; outH = round(1440 / tAr) }
+            else { outH = 1600; outW = round(outH * tAr) }
+        } else {
+            let s = min(1.0, 1440.0 / max(srcW, srcH))
+            outW = max(320, round(srcW * s))
+            outH = max(320, round(srcH * s))
+        }
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        return UIGraphicsImageRenderer(size: CGSize(width: outW, height: outH), format: fmt).image { ctx in
+            if mirror {
+                ctx.cgContext.translateBy(x: outW, y: 0)
+                ctx.cgContext.scaleBy(x: -1, y: 1)
+            }
+            let rect: CGRect
+            if let tAr = targetAr {
+                if srcAr > tAr {
+                    let dw = outH * srcAr
+                    rect = CGRect(x: (outW - dw) / 2, y: 0, width: dw, height: outH)
+                } else {
+                    let dh = outW / srcAr
+                    rect = CGRect(x: 0, y: (outH - dh) / 2, width: outW, height: dh)
+                }
+            } else {
+                rect = CGRect(x: 0, y: 0, width: outW, height: outH)
+            }
+            image.draw(in: rect)
+        }
+    }
+}
+
+// =========================================================================
+// MARK: - v3.0 Full Headless PhotoKit Bridge (OTA Recents & Albums!)
+// =========================================================================
+
+@MainActor
+private final class NativePhotoKitBridge {
+    private struct ExportItem: Sendable {
+        let ok: Bool
+        let kind: String
+        let mime: String
+        let data: String
+        let error: String
+    }
+
+    private let manager = PHCachingImageManager()
+
+    func authStatusString() -> String {
+        switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
+        case .authorized: return "authorized"
+        case .limited: return "limited"
+        case .denied, .restricted: return "denied"
+        default: return "notDetermined"
+        }
+    }
+
+    func requestAuth(completion: @escaping (String) -> Void) {
+        PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+            let str: String
+            switch status {
+            case .authorized: str = "authorized"
+            case .limited: str = "limited"
+            case .denied, .restricted: str = "denied"
+            default: str = "notDetermined"
+            }
+            Task { @MainActor in completion(str) }
+        }
+    }
+
+    private func ensureAuth() async -> Bool {
+        let cur = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if cur == .authorized || cur == .limited { return true }
+        if cur == .denied || cur == .restricted { return false }
+        return await withCheckedContinuation { cont in
+            let once = SafeResumeOnce()
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { st in
+                guard once.claim() else { return }
+                cont.resume(returning: st == .authorized || st == .limited)
+            }
+        }
+    }
+
+    private func baseFetchOptions(mediaType: String = "all") -> PHFetchOptions {
+        let opts = PHFetchOptions()
+        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        if mediaType == "image" {
+            opts.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
+        } else if mediaType == "video" {
+            opts.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.video.rawValue)
+        } else {
+            opts.predicate = NSPredicate(format: "mediaType == %d || mediaType == %d", PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+        }
+        return opts
+    }
+
+    func fetchLatestThumb(completion: @escaping (String?) -> Void) {
+        let cur = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard cur == .authorized || cur == .limited else { completion(nil); return }
+        let opts = baseFetchOptions(mediaType: "image")
+        opts.fetchLimit = 1
+        guard let asset = PHAsset.fetchAssets(with: opts).firstObject else { completion(nil); return }
+        Task { @MainActor [weak self] in
+            guard let self else { completion(nil); return }
+            let url = await self.requestThumbDataURL(for: asset, size: 140, quality: 0.7)
+            completion(url)
+        }
+    }
+
+    private func coverFor(_ res: PHFetchResult<PHAsset>) async -> String {
+        guard let first = res.firstObject else { return "" }
+        let url = await requestThumbDataURL(for: first, size: 120, quality: 0.65)
+        return url ?? ""
+    }
+
+    func listAlbums() async -> [String: Any] {
+        guard await ensureAuth() else { return ["ok": false, "error": "Photos access denied", "albums": [] as [Any]] }
+        var out: [[String: Any]] = []
+
+        let all = PHAsset.fetchAssets(with: baseFetchOptions())
+        let allCover = await coverFor(all)
+        out.append(["id": "recents", "title": "Recents", "count": all.count, "coverDataUrl": allCover])
+
+        let smarts: [PHAssetCollectionSubtype] = [.smartAlbumFavorites, .smartAlbumSelfPortraits, .smartAlbumScreenshots, .smartAlbumVideos]
+        for sub in smarts {
+            let colls = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: sub, options: nil)
+            var list: [PHAssetCollection] = []
+            colls.enumerateObjects { c, _, _ in list.append(c) }
+            for coll in list {
+                let res = PHAsset.fetchAssets(in: coll, options: baseFetchOptions())
+                if res.count > 0, let name = coll.localizedTitle {
+                    let cover = await coverFor(res)
+                    out.append(["id": coll.localIdentifier, "title": name, "count": res.count, "coverDataUrl": cover])
+                }
+            }
+        }
+
+        let userAlbums = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
+        var userList: [PHAssetCollection] = []
+        userAlbums.enumerateObjects { c, _, _ in userList.append(c) }
+        for coll in userList {
+            let res = PHAsset.fetchAssets(in: coll, options: baseFetchOptions())
+            if res.count > 0, let name = coll.localizedTitle {
+                let cover = await coverFor(res)
+                out.append(["id": coll.localIdentifier, "title": name, "count": res.count, "coverDataUrl": cover])
+            }
+        }
+
+        return ["ok": true, "albums": out]
+    }
+
+    func getAssets(albumId: String?, offset: Int, limit: Int, mediaType: String) async -> [String: Any] {
+        guard await ensureAuth() else { return ["ok": false, "error": "Photos access denied", "items": [] as [Any], "total": 0, "hasMore": false] }
+        let fetch: PHFetchResult<PHAsset>
+        if let aid = albumId, !aid.isEmpty, aid != "recents",
+           let coll = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [aid], options: nil).firstObject {
+            fetch = PHAsset.fetchAssets(in: coll, options: baseFetchOptions(mediaType: mediaType))
+        } else {
+            fetch = PHAsset.fetchAssets(with: baseFetchOptions(mediaType: mediaType))
+        }
+
+        let total = fetch.count
+        let start = max(0, min(total, offset))
+        let end = max(start, min(total, start + limit))
+        var items: [[String: Any]] = []
+        let iso = ISO8601DateFormatter()
+
+        for i in start..<end {
+            let a = fetch.object(at: i)
+            let thumb = await requestThumbDataURL(for: a, size: 220, quality: 0.68) ?? ""
+            items.append([
+                "id": a.localIdentifier,
+                "kind": a.mediaType == .video ? "video" : "image",
+                "duration": a.mediaType == .video ? a.duration : 0,
+                "width": a.pixelWidth,
+                "height": a.pixelHeight,
+                "createdAt": a.creationDate.map { iso.string(from: $0) } ?? "",
+                "thumbDataUrl": thumb,
+            ])
+        }
+        return ["ok": true, "total": total, "hasMore": end < total, "items": items]
+    }
+
+    func exportAsset(assetId: String, maxEdge: CGFloat) async -> [String: Any] {
+        guard await ensureAuth() else { return ["ok": false, "error": "Photos access denied"] }
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetId], options: nil).firstObject else {
+            return ["ok": false, "error": "Photo not found"]
+        }
+        let item: ExportItem
+        if asset.mediaType == .video {
+            item = await exportVideo(asset)
+        } else {
+            item = await exportImage(asset, maxEdge: maxEdge)
+        }
+        return ["ok": item.ok, "kind": item.kind, "mime": item.mime, "data": item.data, "error": item.error]
+    }
+
+    private func requestThumbDataURL(for asset: PHAsset, size: CGFloat, quality: CGFloat) async -> String? {
+        await withCheckedContinuation { cont in
+            let once = SafeResumeOnce()
+            let opts = PHImageRequestOptions()
+            opts.deliveryMode = .highQualityFormat
+            opts.resizeMode = .fast
+            opts.isNetworkAccessAllowed = true
+            manager.requestImage(
+                for: asset,
+                targetSize: CGSize(width: size, height: size),
+                contentMode: .aspectFill,
+                options: opts
+            ) { img, info in
+                let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                if degraded { return }
+                guard once.claim() else { return }
+                guard let img, let jpg = img.jpegData(compressionQuality: quality) else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                cont.resume(returning: "data:image/jpeg;base64," + jpg.base64EncodedString())
+            }
+        }
+    }
+
+    private func exportImage(_ asset: PHAsset, maxEdge: CGFloat) async -> ExportItem {
+        await withCheckedContinuation { cont in
+            let once = SafeResumeOnce()
+            let opts = PHImageRequestOptions()
+            opts.deliveryMode = .highQualityFormat
+            opts.resizeMode = .exact
+            opts.isNetworkAccessAllowed = true
+            PHImageManager.default().requestImage(
+                for: asset,
+                targetSize: CGSize(width: maxEdge, height: maxEdge),
+                contentMode: .aspectFit,
+                options: opts
+            ) { img, info in
+                let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                if degraded { return }
+                guard once.claim() else { return }
+                guard let img, let jpg = img.jpegData(compressionQuality: 0.86) else {
+                    cont.resume(returning: ExportItem(ok: false, kind: "image", mime: "image/jpeg", data: "", error: "Could not export image"))
+                    return
+                }
+                cont.resume(returning: ExportItem(ok: true, kind: "image", mime: "image/jpeg", data: jpg.base64EncodedString(), error: ""))
+            }
+        }
+    }
+
+    private func exportVideo(_ asset: PHAsset) async -> ExportItem {
+        await withCheckedContinuation { cont in
+            let once = SafeResumeOnce()
+            let opts = PHVideoRequestOptions()
+            opts.deliveryMode = .mediumQualityFormat
+            opts.isNetworkAccessAllowed = true
+            PHImageManager.default().requestAVAsset(forVideo: asset, options: opts) { avAsset, _, _ in
+                if let urlAsset = avAsset as? AVURLAsset,
+                   let data = try? Data(contentsOf: urlAsset.url),
+                   data.count > 1024, data.count <= 14_500_000 {
+                    if once.claim() {
+                        cont.resume(returning: ExportItem(ok: true, kind: "video", mime: "video/mp4", data: data.base64EncodedString(), error: ""))
+                    }
+                    return
+                }
+                guard let avAsset,
+                      let export = AVAssetExportSession(asset: avAsset, presetName: AVAssetExportPresetMediumQuality) else {
+                    if once.claim() { cont.resume(returning: ExportItem(ok: false, kind: "video", mime: "video/mp4", data: "", error: "Video export unavailable")) }
+                    return
+                }
+                let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("rg-pk-\(UUID().uuidString).mp4")
+                try? FileManager.default.removeItem(at: outURL)
+                export.outputURL = outURL
+                export.outputFileType = .mp4
+                export.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: 15.0, preferredTimescale: 600))
+                export.exportAsynchronously {
+                    let bytes = try? Data(contentsOf: outURL)
+                    try? FileManager.default.removeItem(at: outURL)
+                    guard once.claim() else { return }
+                    if let bytes, bytes.count > 1024 {
+                        cont.resume(returning: ExportItem(ok: true, kind: "video", mime: "video/mp4", data: bytes.base64EncodedString(), error: ""))
+                    } else {
+                        cont.resume(returning: ExportItem(ok: false, kind: "video", mime: "video/mp4", data: "", error: "Could not export video"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// MARK: - v3.0 Native AAC Voice Note Recorder (for DM Audio Messages)
+// =========================================================================
+
+@MainActor
+private final class NativeVoiceRecorder {
+    private var recorder: AVAudioRecorder?
+    private var fileURL: URL?
+    private var startedAt: Date?
+
+    func start(completion: @escaping ([String: Any]) -> Void) {
+        AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
+            Task { @MainActor in
+                guard let self else { return }
+                guard granted else {
+                    completion(["ok": false, "error": "Microphone permission denied"])
+                    return
+                }
+                do {
+                    let sess = AVAudioSession.sharedInstance()
+                    try sess.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+                    try sess.setActive(true)
+                    let url = FileManager.default.temporaryDirectory.appendingPathComponent("rg-voice-\(UUID().uuidString).m4a")
+                    try? FileManager.default.removeItem(at: url)
+                    let settings: [String: Any] = [
+                        AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+                        AVSampleRateKey: 44100.0,
+                        AVNumberOfChannelsKey: 1,
+                        AVEncoderBitRateKey: 64000,
+                        AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+                    ]
+                    let rec = try AVAudioRecorder(url: url, settings: settings)
+                    rec.isMeteringEnabled = true
+                    rec.record()
+                    self.recorder = rec
+                    self.fileURL = url
+                    self.startedAt = Date()
+                    completion(["ok": true])
+                } catch {
+                    completion(["ok": false, "error": error.localizedDescription])
+                }
+            }
+        }
+    }
+
+    func currentMeter() -> [String: Any] {
+        guard let rec = recorder, rec.isRecording else { return ["recording": false, "level": 0.0, "duration": 0.0] }
+        rec.updateMeters()
+        let db = rec.averagePower(forChannel: 0) // -160 ... 0 dB
+        let norm = max(0.0, min(1.0, (Double(db) + 55.0) / 55.0))
+        let dur = Date().timeIntervalSince(startedAt ?? Date())
+        return ["recording": true, "level": norm, "duration": dur]
+    }
+
+    func stop() -> [String: Any] {
+        guard let rec = recorder, let url = fileURL else { return ["ok": false, "error": "Not recording"] }
+        let dur = max(0.2, Date().timeIntervalSince(startedAt ?? Date()))
+        rec.stop()
+        recorder = nil
+        fileURL = nil
+        startedAt = nil
+        let bytes = try? Data(contentsOf: url)
+        try? FileManager.default.removeItem(at: url)
+        guard let bytes, bytes.count > 256 else { return ["ok": false, "error": "Recording empty"] }
+        return ["ok": true, "mime": "audio/mp4", "duration": dur, "data": bytes.base64EncodedString()]
+    }
+
+    func cancel() {
+        recorder?.stop()
+        recorder = nil
+        if let url = fileURL { try? FileManager.default.removeItem(at: url) }
+        fileURL = nil
+        startedAt = nil
+    }
+}
+
+// =========================================================================
+// MARK: - v3.0 Native GPS + Apple CLGeocoder Bridge
+// =========================================================================
+
+@MainActor
+private final class NativeLocationBridge: NSObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private let geocoder = CLGeocoder()
+    private var pending: (([String: Any]) -> Void)?
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+    }
+
+    func fetchCurrentLocation(completion: @escaping ([String: Any]) -> Void) {
+        pending = completion
+        let status = manager.authorizationStatus
+        switch status {
+        case .authorizedWhenInUse, .authorizedAlways:
+            manager.requestLocation()
+        case .notDetermined:
+            manager.requestWhenInUseAuthorization()
+        default:
+            let cb = pending; pending = nil
+            cb?(["ok": false, "error": "Location permission denied"])
+        }
+    }
+
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
+        Task { @MainActor [weak self] in
+            guard let self, self.pending != nil else { return }
+            if status == .authorizedWhenInUse || status == .authorizedAlways {
+                self.manager.requestLocation()
+            } else if status == .denied || status == .restricted {
+                let cb = self.pending; self.pending = nil
+                cb?(["ok": false, "error": "Location permission denied"])
+            }
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let loc = locations.first else { return }
+        Task { @MainActor [weak self] in
+            guard let self, let cb = self.pending else { return }
+            self.pending = nil
+            let lat = loc.coordinate.latitude
+            let lon = loc.coordinate.longitude
+            self.geocoder.cancelGeocode()
+            self.geocoder.reverseGeocodeLocation(loc) { placemarks, _ in
+                let pm = placemarks?.first
+                let hood = pm?.subLocality ?? ""
+                let city = pm?.locality ?? ""
+                let state = pm?.administrativeArea ?? ""
+                let country = pm?.country ?? ""
+                let poi = pm?.name ?? ""
+                var places: [String] = []
+                func add(_ s: String) {
+                    let c = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !c.isEmpty && !places.contains(where: { $0.caseInsensitiveCompare(c) == .orderedSame }) {
+                        places.append(c)
+                    }
+                }
+                if !hood.isEmpty && !city.isEmpty && hood.caseInsensitiveCompare(city) != .orderedSame { add("\(hood), \(city)") }
+                if !city.isEmpty && !state.isEmpty { add("\(city), \(state)") }
+                if !city.isEmpty && !country.isEmpty { add("\(city), \(country)") }
+                if !poi.isEmpty && !city.isEmpty && poi.caseInsensitiveCompare(city) != .orderedSame { add("\(poi), \(city)") }
+                if places.isEmpty && !state.isEmpty && !country.isEmpty { add("\(state), \(country)") }
+
+                Task { @MainActor in
+                    cb([
+                        "ok": true,
+                        "lat": lat,
+                        "lon": lon,
+                        "places": Array(places.prefix(5)),
+                        "neighborhood": hood,
+                        "city": city,
+                        "state": state,
+                        "country": country,
+                    ])
+                }
+            }
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        Task { @MainActor [weak self] in
+            guard let self, let cb = self.pending else { return }
+            self.pending = nil
+            cb(["ok": false, "error": error.localizedDescription])
+        }
+    }
+}
+
+// =========================================================================
+// MARK: - v3.0 Native Contacts Invite Picker (No Full Permission Needed!)
+// =========================================================================
+
+@MainActor
+private final class NativeContactPickerHelper: NSObject, CNContactPickerDelegate {
+    private let onDone: ([String: Any]) -> Void
+    private var finished = false
+
+    init(onDone: @escaping ([String: Any]) -> Void) {
+        self.onDone = onDone
+    }
+
+    func present(from vc: UIViewController) {
+        let picker = CNContactPickerViewController()
+        picker.delegate = self
+        vc.present(picker, animated: true)
+    }
+
+    nonisolated func contactPicker(_ picker: CNContactPickerViewController, didSelect contact: CNContact) {
+        let name = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
+        let phones = contact.phoneNumbers.map { $0.value.stringValue }
+        let emails = contact.emailAddresses.map { $0.value as String }
+        Task { @MainActor [weak self] in
+            guard let self, !self.finished else { return }
+            self.finished = true
+            self.onDone(["ok": true, "name": name, "phones": phones, "emails": emails])
+        }
+    }
+
+    nonisolated func contactPickerDidCancel(_ picker: CNContactPickerViewController) {
+        Task { @MainActor [weak self] in
+            guard let self, !self.finished else { return }
+            self.finished = true
+            self.onDone(["ok": false, "cancelled": true])
         }
     }
 }
